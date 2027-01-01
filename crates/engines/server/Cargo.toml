@@ -44,6 +44,7 @@ amp-library={path="../library"}
 amp-pcm={path="../../amp-pcm",features=["fixture"]}
 amp-core={path="../../amp-core"}
 amp-remote={path="../remote"}
+amp-icq={path="../icq"}
 amp-player={path="../player"}
 amp-dj={path="../dj"}
 amp-genius={path="../../amp-genius"}

@@ -1,4 +1,4 @@
-//! Resolve the authenticated viewer through Remote. Never let a profile name replace it.
+//! Resolve the authenticated viewer through ICQ. Never let a profile name replace it.
 use super::*;
 
 fn denied() -> ApiError {
@@ -19,7 +19,7 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
         .filter(|s| !s.is_empty())
         .ok_or_else(bad)?;
     let key = p["id"].as_str().ok_or_else(bad)?;
-    let items = ask(ctx, "remote", "share_items", json!({"from_profile":owner})).await?;
+    let items = ask(ctx, "icq", "share_items", json!({"from_profile":owner})).await?;
     let item = items
         .as_array()
         .and_then(|a| {

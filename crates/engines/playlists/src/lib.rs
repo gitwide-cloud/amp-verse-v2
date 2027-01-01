@@ -970,7 +970,7 @@ async fn dispatch_inner(engine: Playlists, mut req: Request, ctx: &Ctx) -> Resul
                 "You can only browse another profile's lists.",
             ));
         }
-        let mut items = ask(ctx, "remote", "share_items", json!({"from_profile":owner})).await?;
+        let mut items = ask(ctx, "icq", "share_items", json!({"from_profile":owner})).await?;
         items
             .as_array_mut()
             .ok_or_else(failed)?

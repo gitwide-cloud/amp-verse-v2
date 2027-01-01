@@ -65,10 +65,10 @@ impl Server {
                 self.registry()?.register(public, name, now())?
             };
             // The registry has authenticated a new controller. Do not expose its library
-            // until Remote has durably attached a restricted device profile.
+            // until ICQ has durably attached a restricted device profile.
             if let Outcome::Error(e) = ctx
                 .ask(
-                    "remote",
+                    "icq",
                     "profile_dispatch",
                     json!({"method":"restrict_pair","device":device,"name":name,"params":{}}),
                 )
@@ -124,15 +124,16 @@ impl Server {
             } else {
                 None
             };
-            let result = registry.renew(&device, token, now())?;
+            let mut result = registry.renew(&device, token, now())?;
             if result["renewed"] == true && Self::has_household(ctx)? {
-                ok(ctx
+                let binding = ok(ctx
                     .ask(
-                        "remote",
+                        "icq",
                         "profile_dispatch",
                         json!({"method":"handshake","device":device,"params":{}}),
                     )
                     .await)?;
+                result["profile"] = binding["profile"].clone();
                 self.refresh_authority(ctx, &device).await?;
             }
             return Ok(result);
@@ -207,7 +208,7 @@ impl Server {
             {
                 return Err(denied());
             }
-            let reply=ok(ctx.ask("remote","profile_dispatch",json!({"method":method,"params":p["params"],"device":device,"name":name,"ip":peer.ip(),"admin":!internet && self.sessions.contains(&device)})).await)?;
+            let reply=ok(ctx.ask("icq","profile_dispatch",json!({"method":method,"params":p["params"],"device":device,"name":name,"ip":peer.ip(),"admin":!internet && self.sessions.contains(&device)})).await)?;
             return Ok(metadata::conditional(&p, reply));
         }
         if method == "admin_status" {
@@ -238,7 +239,9 @@ impl Server {
                     .collections
                     .playlist_transfers
                     .accept(ctx, &device, &p)?;
-                if ack["changed"].is_boolean() {
+                // Reconcile sharing ownership even when bytes are unchanged, e.g.
+                // after a profile link or an interrupted previous registration.
+                if ack["changed"].is_boolean() || ack["unchanged"] == true {
                     Self::register_snapshot(ctx, &device).await?;
                 }
                 Ok(ack)

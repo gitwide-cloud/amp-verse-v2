@@ -213,7 +213,7 @@ fn forum_access_tracks_membership_and_survives_restart() {
     let dir = tempfile::tempdir().unwrap();
     let db = Connection::open(dir.path().join("icq.sqlite")).unwrap();
     super::install(&db).unwrap();
-    let engine = Icq(Some(db), None);
+    let engine = Icq(Some(db), None, Default::default());
     let call = |user: &str, method: &str, input: Value| {
         engine.dispatch(Request {
         id:1, engine:"icq".parse().unwrap(), method:method.into(),

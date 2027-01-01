@@ -1,18 +1,17 @@
 <script lang="ts">
   import BackupFolders from './BackupFolders.svelte'
-  // Remote › Profiles (issue 301, "AMP Verse Remote mockup"). One profile per person: progress, lists and
+  // ICQ › Accounts (issue 301, "AMP Verse Remote mockup"). One profile per person: progress, lists and
   // notes follow the person to every device they link. Parental controls and ratings appear only where the
   // server says this caller may manage them (the server's own admin view); the server enforces it either way.
   import { onMount } from 'svelte'
-  import ProfilePage from '../icq/ProfilePage.svelte'
+  import ProfilePage from './ProfilePage.svelte'
   import { Dialog, HoldButton } from '@amp/kit'
   import { call } from '../../lib/engine'
 
   import { roster, refreshProfiles, queueProfile, type ProfileEdit, profilePanel, type Profile, type Visibility, type Rating, type Device } from '../../lib/profiles'
   interface Request { request: string, from_profile: string, from_name?: string, kind: string, name: string }
 
-  let { say, controls, access, accountsOnly = false }: { accountsOnly?: boolean, controls?: import('svelte').Snippet, access?: import('svelte').Snippet, say?: (text: string) => void } = $props()
-  let expanded = $state(profilePanel.expanded)
+  let { say }: { say?: (text: string) => void } = $props()
   let number = $state('')
 
   let phase: 'loading' | 'ready' | 'missing' = $state('loading')
@@ -51,7 +50,7 @@
   async function loadRequests() {
     const version = ++requestVersion
     try {
-      const next = await call<Request[]>('remote', 'requests', { status: 'pending' })
+      const next = await call<Request[]>('icq', 'requests', { status: 'pending' })
       if (version === requestVersion) requests = next
     } catch { if (version === requestVersion) requests = [] }
   }
@@ -82,8 +81,8 @@
     return () => { requestVersion++; stop() }
   })
   function answerLink(p: Profile, request: string, allow: boolean) {
-    return act(() => call('remote', 'profile_answer_link', { profile: p.id, request, allow }),
-      allow ? 'Approved. Tap Sync on the new device to finish.' : 'Link denied.')
+    return act(() => call('icq', 'profile_answer_link', { profile: p.id, request, allow }),
+      allow ? 'Approved. The new device will link automatically when it reconnects.' : 'Link denied.')
   }
 
   async function act(fn: () => Promise<unknown>, done?: string) {
@@ -94,7 +93,7 @@
   }
 
   const answer = (r: Request, allow: boolean) =>
-    act(() => call('remote', allow ? 'share_grant' : 'share_decline', { request: r.request }), allow ? `${r.from_name ?? nameOf(r.from_profile)} can see ${r.name} now.` : 'Request declined.')
+    act(() => call('icq', allow ? 'share_grant' : 'share_decline', { request: r.request }), allow ? `${r.from_name ?? nameOf(r.from_profile)} can see ${r.name} now.` : 'Request declined.')
 
   function startRename(p: Profile, d?: Device) { digits = ''; renaming = { profile: p, device: d }; nameField = d ? d.name : p.name; note = ''; dialog = d ? 'device' : 'rename' }
   async function saveName() {
@@ -107,14 +106,14 @@
       void queueProfile(profile.id, [['profile_rename', { name, ...(profile.uin_generated && digits ? { uin: digits } : {}) }]])
       return
     }
-    const ok = await act(() => call('remote', 'device_rename', { device: device.id, name }), `Renamed to ${name}.`)
+    const ok = await act(() => call('icq', 'device_rename', { device: device.id, name }), `Renamed to ${name}.`)
     if (ok) { dialog = null; renaming = null }
     else if (device && /unknown|not found|not implemented/i.test(note)) note = 'Renaming devices arrives with the next server update.'
   }
   async function create() {
     const name = nameField.trim(); if (!name) return
     if (!validNumber) return
-    if (await act(() => call('remote', 'profile_create', { name, uin: digits }), `${name} added.`)) dialog = null
+    if (await act(() => call('icq', 'profile_create', { name, uin: digits }), `${name} added.`)) dialog = null
   }
   function startLink(p: Profile) { linkTo = p; passwordField = ''; note = ''; dialog = 'link' }
   async function link() {
@@ -123,8 +122,8 @@
     const params = passwordField ? { profile: p.id, password: passwordField } : { profile: p.id }
     passwordField = ''
     if (await act(async () => {
-      const result = await call<{ pending?: boolean }>('remote', 'profile_link', params)
-      say?.(result?.pending ? 'Request sent. Approve on a linked device, then tap Sync here.' : `This device is linked to ${p.name}.`)
+      const result = await call<{ pending?: boolean }>('icq', 'profile_link', params)
+      say?.(result?.pending ? 'Request sent. Approve on a linked device; this device will reconnect automatically.' : `This device is linked to ${p.name}.`)
     })) dialog = null
   }
   function startPassword(p: Profile) { linkTo = p; passwordField = ''; note = ''; dialog = 'password' }
@@ -133,7 +132,7 @@
     const p = linkTo
     const password = clear ? null : passwordField
     passwordField = ''
-    if (await act(() => call('remote', 'profile_set_password', { profile: p.id, password }), clear ? 'Password removed.' : 'Password saved.')) dialog = null
+    if (await act(() => call('icq', 'profile_set_password', { profile: p.id, password }), clear ? 'Password removed.' : 'Password saved.')) dialog = null
   }
   // Edits to an open profile are drafted and sent together with Save, which says when they went through.
   interface Draft { visibility: Visibility, child: boolean, parents: string[], max_rating: Rating, allow_unrated: boolean, role: 'admin' | 'user' }
@@ -171,24 +170,23 @@
     busy = false
     if (open === p.id) savedNote = ok ? 'Changes saved' : ''
   }
-  const setVisibility = (p: Profile, visibility: Visibility) => act(() => call('remote', 'profile_set_visibility', { profile: p.id, visibility }))
-  const setLimits = (p: Profile, max_rating: Rating, allow_unrated: boolean) => act(() => call('remote', 'profile_set_limits', { profile: p.id, max_rating, allow_unrated }))
-  const setChild = (p: Profile, child: boolean) => act(() => call('remote', 'profile_set_parents', { profile: p.id, parents: p.parents ?? [], child }))
+  const setVisibility = (p: Profile, visibility: Visibility) => act(() => call('icq', 'profile_set_visibility', { profile: p.id, visibility }))
+  const setLimits = (p: Profile, max_rating: Rating, allow_unrated: boolean) => act(() => call('icq', 'profile_set_limits', { profile: p.id, max_rating, allow_unrated }))
+  const setChild = (p: Profile, child: boolean) => act(() => call('icq', 'profile_set_parents', { profile: p.id, parents: p.parents ?? [], child }))
   const toggleParent = (p: Profile, parent: string) => {
     const now = new Set(p.parents ?? []); if (now.has(parent)) now.delete(parent); else now.add(parent)
-    return act(() => call('remote', 'profile_set_parents', { profile: p.id, parents: [...now], child: true }))
+    return act(() => call('icq', 'profile_set_parents', { profile: p.id, parents: [...now], child: true }))
   }
-  const confirmOwner = (p: Profile) => act(() => call('remote', 'profile_set_role', { profile: p.id, role: 'super_admin' }), `${p.name} is the Super Admin.`)
-  const unlink = (p: Profile, d: Device) => act(() => call('remote', 'profile_unlink', { device: d.id }), `${d.name} unlinked from ${p.name}.`)
-  const resetPassword = (p: Profile) => act(() => call('remote', 'profile_reset_password', { profile: p.id }), `${p.name}'s password was reset.`)
-  const remove = (p: Profile) => act(() => call('remote', 'profile_remove', { profile: p.id }), `${p.name}'s profile was removed.`)
+  const confirmOwner = (p: Profile) => act(() => call('icq', 'profile_set_role', { profile: p.id, role: 'super_admin' }), `${p.name} is the Super Admin.`)
+  const unlink = (p: Profile, d: Device) => act(() => call('icq', 'profile_unlink', { device: d.id }), `${d.name} unlinked from ${p.name}.`)
+  const resetPassword = (p: Profile) => act(() => call('icq', 'profile_reset_password', { profile: p.id }), `${p.name}'s password was reset.`)
+  const remove = (p: Profile) => act(() => call('icq', 'profile_remove', { profile: p.id }), `${p.name}'s profile was removed.`)
   let viewing = $state('')
   const visitor = $derived(profiles.find(p => p.id === viewing))
 </script>
 
 <div class="split">
   <div class="col">
-    {#if !accountsOnly}<h2>Control</h2>{/if}
 {#if phase === 'ready'}
   {#if requests.length}
     <section class="panel requests" aria-labelledby="share-req">
@@ -208,7 +206,7 @@
 
   <section class="panel" aria-labelledby="profiles-h">
     <div class="rhead">
-      <h2 id="profiles-h">{#if accountsOnly}Accounts{:else}<button class="expand" aria-label="Profiles" aria-expanded={expanded} onclick={() => profilePanel.expanded = expanded = !expanded}>Profiles <span aria-hidden="true">{expanded ? '▴' : '▾'}</span></button>{/if}</h2><span class="meta">{profiles.length}</span>
+      <h2 id="profiles-h">Accounts</h2><span class="meta">{profiles.length}</span>
       <span class="grow"></span>
       <button class="amp-btn small primary" onclick={() => { digits = ''; nameField = ''; note = ''; dialog = 'new' }}>+ New profile</button>
     </div>
@@ -229,14 +227,13 @@
     </div>{/if}
     {#each profiles as target (target.id)}
       {#if target.link_status}
-        <p class="amp-help" role="status">{target.name} · {target.link_status === 'approved' ? 'Approved. Tap Sync on the server card to finish linking.' : 'Waiting for approval on a linked device or from an admin. Requests expire in 10 minutes.'}</p>
+        <p class="amp-help" role="status">{target.name} · {target.link_status === 'approved' ? 'Approved. This device will finish linking automatically.' : 'Waiting for approval on a linked device or from an admin. Requests expire in 10 minutes.'}</p>
       {/if}
     {/each}
     {#if !profiles.length && !loadFailed}
       <p class="meta">No profiles yet. Make one for each person at home, then link their phones and computers to it.</p>
     {/if}
-    {#if accountsOnly}<input type="search" inputmode="numeric" aria-label="Find account by number" placeholder="Find account by number" bind:value={number} />{/if}
-    {#if accountsOnly || expanded}
+    <input type="search" inputmode="numeric" aria-label="Find account by number" placeholder="Find account by number" bind:value={number} />
     {#each ['Admins', 'Adults', 'Children'] as group}
       {@const members = profiles.filter(p => (!number.trim() || String(p.uin ?? '') === number.trim()) && (p.child ? 'Children' : p.role === 'admin' ? 'Admins' : 'Adults') === group)}
       {#if members.length}
@@ -267,15 +264,12 @@
     </ul>
       {/if}
     {/each}
-    {/if}
     {#if note && !dialog}<p class="amp-error" role="alert">{note}</p>{/if}
   </section>
 {/if}
-    {@render controls?.()}
   </div>
   <div class="col">
-    {#if !accountsOnly}<h2>Access</h2>{/if}
-    {#if phase === 'ready' && (accountsOnly || expanded)}
+    {#if phase === 'ready'}
     {#each profiles as p (p.id)}{#if open === p.id}<aside tabindex="-1" class="panel pdetail" aria-label="{p.name}">
             <div class="more">
               <div class="dhead" style:--pc={p.color}><span class="bigava" style:border-color={p.color} style:background={p.color}>{initial(p)}</span>
@@ -357,7 +351,6 @@
             </div>
     </aside>{/if}{/each}
     {/if}
-    {@render access?.()}
   </div>
 </div>
 
@@ -392,7 +385,7 @@
     <p>This device's progress, lists and notes will be {linkTo?.name}'s.</p>
   {/if}
   {#if !linkTo?.can_bypass && !linkTo?.manage && linkTo?.needs_approval !== false}
-    <p class="amp-help">Approve on a device already linked to this profile or ask a server admin. Then tap Sync here within 10 minutes.</p>
+    <p class="amp-help">Approve on a device already linked to this profile or ask a server admin. This device will link automatically when it reconnects within 10 minutes.</p>
   {/if}
   {#if note && dialog}<p class="amp-error">{note}</p>{/if}
   {#snippet actions()}

@@ -77,9 +77,10 @@
     open = p; note = ''; loading = true
     try {
       for (const fresh of refresh ? [true] : [false, true]) {
-        const result = await call<Item[]>('remote', 'share_items', { from_profile: p.id, refresh: fresh, wait })
+        const result = await call<Item[]>('icq', 'share_items', { from_profile: p.id, refresh: fresh, wait })
         if (current !== ticket) return
         const lists = result.filter(i => i.kind === 'playlist' || i.kind === 'crate')
+        if (JSON.stringify(items) === JSON.stringify(lists)) continue
         if (fresh) {
           const old = new Map(items.map(i => [i.id, i]))
           added = new Set(lists.filter(i => added.has(i.id) || old.get(i.id)?.name !== i.name || old.get(i.id)?.count !== i.count).map(i => i.id))
@@ -99,7 +100,7 @@
   async function request(i: Item) {
     if (!open) return
     busy = i.id
-    try { await call('remote', 'share_request', { kind: i.kind, id: i.id, from_profile: open.id }); items = items.map(x => x.id === i.id ? { ...x, requested: 'pending' } : x); say(`Asked ${open.name} for ${i.name}.`) }
+    try { await call('icq', 'share_request', { kind: i.kind, id: i.id, from_profile: open.id }); items = items.map(x => x.id === i.id ? { ...x, requested: 'pending' } : x); say(`Asked ${open.name} for ${i.name}.`) }
     catch (e) { say((e as Error).message || 'Couldn\'t send the request.') }
     busy = null
   }
@@ -131,7 +132,7 @@
     if (!target || busy || target.profile !== own?.id || other) return
     busy = target.id
     try {
-      const result = await call<{deleted:boolean}>('remote', 'share_delete_station', {from_profile:target.profile, id:target.id})
+      const result = await call<{deleted:boolean}>('icq', 'share_delete_station', {from_profile:target.profile, id:target.id})
       if (!result.deleted) throw new Error('Server did not confirm deletion.')
       if (own?.id === target.profile && !other) {
         items = items.filter(i => i.id !== target.id)

@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Backup from this device, in your own profile (Remote › Profiles). Each music folder on this
+  // Backup from this device, in your own profile (ICQ › Accounts). Each music folder on this
   // device is either backed up to your server or kept private on this device. Private folders
   // never leave the device. Songs that reach the server are always listed there.
   // Engine: library.folders, library.folder_visibility (issue 345), library.set_visibility {folder},

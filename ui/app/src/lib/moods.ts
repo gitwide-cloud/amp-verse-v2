@@ -55,7 +55,7 @@ async function flush() {
   sending = true
   try {
     while (data === local && data.pending.length) {
-      const revision = await call<number>('remote', 'profile_mood', { profile: me, ...data.pending[0] })
+      const revision = await call<number>('icq', 'profile_mood', { profile: me, ...data.pending[0] })
       if (data !== local) break
       data.revision = revision
       data.pending.shift()

@@ -1,6 +1,6 @@
 <script lang="ts">
   // The profile circle at the top right of the issue 360 mockups: this device's profile, its colour
-  // and first letter (or emoji). Hidden when Remote isn't installed or no profile is linked.
+  // and first letter (or emoji). Hidden when ICQ has no account or no profile is linked.
   import { roster } from '../lib/profiles'
   let { size = 32, withName = false }: { size?: number, withName?: boolean } = $props()
   const me = $derived($roster.rows?.find(p => p.this_device || p.me) ?? null)

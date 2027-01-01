@@ -29,7 +29,7 @@ impl Server {
         } else {
             "icq_page"
         };
-        let page=ok(ctx.ask("remote","profile_dispatch",json!({"method":method,"device":device,"params":{"id":input["id"],"owner":input["owner"],"on":input["on"]}})).await)?;
+        let page=ok(ctx.ask("icq","profile_dispatch",json!({"method":method,"device":device,"params":{"id":input["id"],"owner":input["owner"],"on":input["on"]}})).await)?;
         if op != "m3u" {
             return Ok(page);
         }
@@ -94,7 +94,7 @@ pub(super) async fn dispatch(
     }
     let roster = ok(ctx
         .ask(
-            "remote",
+            "icq",
             "profile_dispatch",
             json!({"method":"icq_roster","device":device,"params":{}}),
         )
@@ -168,7 +168,7 @@ async fn icq_paired_default_respects_opt_out_and_authoritative_envelope() {
     let core = std::sync::Arc::new(FakeCore::default());
     let ctx = core.ctx("server".parse().unwrap(), dir.path().into());
     let set_actor = |id: &str| {
-        core.replies.lock().unwrap().insert("remote.profile_dispatch".into(),Outcome::Ok(json!({
+        core.replies.lock().unwrap().insert("icq.profile_dispatch".into(),Outcome::Ok(json!({
             "me":id,"profiles":[{"id":"dad","admin":true,"child":false},{"id":"kid","admin":false,"child":true,"parents":["dad"]}]
         })));
     };

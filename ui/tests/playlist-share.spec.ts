@@ -14,7 +14,7 @@ test('ICQ keeps the chosen contact during playlist lookup and export saves an M3
     const reply=(ok:unknown)=>ws.send(JSON.stringify({kind:'reply',id:r.id,ok}))
     if(key==='server.icq' && r.params.op==='directory')return reply({enabled:true,me:{id:'a'},profiles:[{id:'b',name:'Jade'}]})
     if(key==='server.icq' && r.params.op==='contacts')return reply({contacts:[{sender:'a',recipient:'b',accepted:true}]})
-    if(key==='remote.share_items'){
+    if(key==='icq.share_items'){
       await pending
       return reply(synced?[{id:'pc:mix',kind:'playlist'}]:[])
     }

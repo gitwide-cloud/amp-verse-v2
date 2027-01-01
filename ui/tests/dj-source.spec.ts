@@ -123,8 +123,8 @@ test('Send a profile backup to DJ without a local playlist or Player queue chang
       const r = JSON.parse(String(m))
       if (r.kind !== 'request') return
       const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
-      if (r.engine === 'remote' && r.method === 'profiles') return reply([{ id: 'dad', name: 'Dad', this_device: true }])
-      if (r.engine === 'remote' && r.method === 'share_items') return reply(r.params?.from_profile === 'dad'
+      if (r.engine === 'icq' && r.method === 'profiles') return reply([{ id: 'dad', name: 'Dad', this_device: true }])
+      if (r.engine === 'icq' && r.method === 'share_items') return reply(r.params?.from_profile === 'dad'
         ? [{ id: 'rog:mix', name: 'Family mix', kind: 'playlist', count: 3, can_copy: true }] : [])
       if (r.engine === 'dj.ai' && r.method === 'start') { starts.push(r.params); return reply({ running: true, manual: false }) }
       if (['playlists.copy', 'playlists.play', 'player.set_queue'].includes(r.engine + '.' + r.method)) {

@@ -183,10 +183,10 @@ pub struct Server {
     boot: Option<std::time::Instant>,
     commands: commands::Commands,
     poller: Option<companion::Poll>,
+    reconnect: Option<companion::Poll>,
+    handshake_ok: bool,
     host: bool,
     desktop: bool,
-    remote_enabled: Option<Box<dyn Fn() -> bool + Send + std::marker::Sync>>,
-    local_only: bool,
     auth: Option<auth::Auth>,
     #[cfg(not(target_os = "android"))]
     partners: Option<auth::Auth>,
@@ -266,15 +266,8 @@ impl Server {
             Origin::Engine { engine } => engine.as_str(),
             _ => "",
         };
-        self.refresh_remote(ctx)?;
         if m == "desktop_host" && caller == "addons" && self.desktop {
             return self.desktop_host(ctx, p).await;
-        }
-        if self.local_only && !self.host && m != "library_host" {
-            return Err(ApiError::new(
-                ErrorCode::NotInstalled,
-                "Turn on Remote to connect to a server.",
-            ));
         }
         if m == "downloader_ready" {
             if caller != "addons" {
@@ -396,6 +389,7 @@ impl Engine for Server {
                 "server.access".into(),
                 "server.web_status".into(),
                 "server.summary_changed".into(),
+                "server.identity_changed".into(),
                 "server.keys_changed".into(),
                 "server.upload_progress".into(),
             ],
@@ -526,6 +520,9 @@ impl Engine for Server {
                 ) {
                     s.allowed = vec![OriginKind::Engine];
                 }
+                if m == "renew_access" {
+                    s.allowed.push(OriginKind::Engine);
+                }
                 if m == "podcast_state" {
                     s.allowed = vec![OriginKind::Engine, OriginKind::Addon];
                     s.permission = Some("library.read".into());
@@ -618,13 +615,7 @@ impl Engine for Server {
                 self.listen(&ctx).await?;
             }
         } else {
-            self.local_only = self
-                .remote_enabled
-                .as_ref()
-                .is_some_and(|enabled| !enabled());
-            if !self.local_only {
-                self.restore_peer(&ctx)?;
-            }
+            self.restore_peer(&ctx)?;
         }
         // A port conflict must not prevent desktop playback or access to settings.
         if self.desktop
@@ -656,6 +647,7 @@ impl Engine for Server {
             self.partner_jobs = Default::default();
         }
         self.poller = None;
+        self.reconnect = None;
         self.advertisement = None;
         self.sessions.clear();
         self.share_unlocks.clear();

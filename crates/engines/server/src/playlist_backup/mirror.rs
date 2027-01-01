@@ -253,7 +253,7 @@ mod tests {
         )
         .unwrap();
         fake.replies.lock().unwrap().insert(
-            "remote.profile_dispatch".into(),
+            "icq.profile_dispatch".into(),
             Outcome::Ok(json!({"profile":"one"})),
         );
         fake.replies

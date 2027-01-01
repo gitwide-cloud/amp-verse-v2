@@ -11,8 +11,8 @@ test('profile chooses which folders are backed up and which stay private', async
       const r = JSON.parse(String(m))
       const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
       if (r.method === 'icq' && r.params.op === 'directory') return reply({ enabled: false, host: true, me: profiles[0], profiles })
-      if (r.kind === 'request' && r.engine === 'remote' && r.method === 'profiles') return reply(profiles)
-      if (r.kind === 'request' && r.engine === 'remote' && r.method === 'requests') return reply([])
+      if (r.kind === 'request' && r.engine === 'icq' && r.method === 'profiles') return reply(profiles)
+      if (r.kind === 'request' && r.engine === 'icq' && r.method === 'requests') return reply([])
       if (r.kind === 'request' && r.engine === 'library') {
         if (r.method === 'folders') return reply(['/music/main', '/music/mine'])
         if (r.method === 'folder_visibility') return reply({ folders: [{ path: '/music/main', visibility: null }, { path: '/music/mine', visibility: 'private' }] })

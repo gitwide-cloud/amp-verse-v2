@@ -421,8 +421,8 @@ mod tests {
     #[test]
     fn station_tombstone_is_owner_scoped_and_survives_stale_snapshot() {
         let tmp = tempfile::tempdir().unwrap();
-        let ctx = std::sync::Arc::new(FakeCore::default())
-            .ctx("remote".parse().unwrap(), tmp.path().into());
+        let ctx =
+            std::sync::Arc::new(FakeCore::default()).ctx("icq".parse().unwrap(), tmp.path().into());
         for dev in ["host", "phone"] {
             let key = format!("{dev}:radio");
             let stale = json!({"device":dev,"snapshot":[
@@ -484,8 +484,8 @@ mod tests {
     #[test]
     fn unlisted_station_is_discoverable_without_sharing_its_contents() {
         let tmp = tempfile::tempdir().unwrap();
-        let ctx = std::sync::Arc::new(FakeCore::default())
-            .ctx("remote".parse().unwrap(), tmp.path().into());
+        let ctx =
+            std::sync::Arc::new(FakeCore::default()).ctx("icq".parse().unwrap(), tmp.path().into());
         let mut profiles = vec![
             json!({"id":"a","visibility":"public","items":[
                 {"kind":"playlist","id":"one","name":"Mix","smart":true,"visibility":"unlisted","count":7}
@@ -510,8 +510,8 @@ mod tests {
     #[test]
     fn only_owner_can_approve_and_revocation_is_immediate() {
         let tmp = tempfile::tempdir().unwrap();
-        let ctx = std::sync::Arc::new(FakeCore::default())
-            .ctx("remote".parse().unwrap(), tmp.path().into());
+        let ctx =
+            std::sync::Arc::new(FakeCore::default()).ctx("icq".parse().unwrap(), tmp.path().into());
         let mut profiles = vec![
             json!({"id":"a","visibility":"public"}),
             json!({"id":"b"}),
@@ -548,8 +548,8 @@ mod tests {
     #[test]
     fn five_pending_per_owner_and_no_notes() {
         let tmp = tempfile::tempdir().unwrap();
-        let ctx = std::sync::Arc::new(FakeCore::default())
-            .ctx("remote".parse().unwrap(), tmp.path().into());
+        let ctx =
+            std::sync::Arc::new(FakeCore::default()).ctx("icq".parse().unwrap(), tmp.path().into());
         let mut profiles = vec![json!({"id":"a","visibility":"public"}), json!({"id":"b"})];
         for n in 0..6 {
             let id = n.to_string();
@@ -595,7 +595,7 @@ mod tests {
 fn host_playlists_follow_linked_owner_and_hide_stale_items() {
     let tmp = tempfile::tempdir().unwrap();
     let ctx = std::sync::Arc::new(amp_engine_sdk::FakeCore::default())
-        .ctx("remote".parse().unwrap(), tmp.path().into());
+        .ctx("icq".parse().unwrap(), tmp.path().into());
     let mut profiles = vec![
         json!({"id":"admin","role":"admin","visibility":"public"}),
         json!({"id":"viewer","visibility":"public"}),

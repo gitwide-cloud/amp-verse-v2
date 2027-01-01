@@ -61,7 +61,7 @@
     await load()
     const ip = s?.vpn_candidate
     if (problem || !ip) {
-      vpnHint = problem || 'Connect your phone to your VPN and tap Sync or try pairing. Then tap Detect within two minutes.'
+      vpnHint = problem || 'Connect your phone to your VPN; a paired phone reconnects automatically. Then tap Detect within two minutes.'
       return
     }
     vpn = ip.slice(0, ip.lastIndexOf('.')) + '.0/24'
@@ -272,7 +272,7 @@
         <div class="row"><span><b>Internet access</b><small>Another remote connection is set up. Turn it off in Settings before switching.</small></span></div>
       {/if}
       {#if typeof s.away_days === 'number'}
-        <label for="away-days"><b>Require a handshake</b><small>Renew through Remote → Sync or by syncing at home. Off removes the deadline. Revoked devices stay blocked.</small></label>
+        <label for="away-days"><b>Require a handshake</b><small>Renew automatically whenever a paired device reconnects. Off removes the deadline. Revoked devices stay blocked.</small></label>
         {@const custom = customDays || !intervals.includes(awayDays ?? s.away_days)}
         <div class="row">
           <select id="away-days" class="amp-field" value={custom ? 'custom' : String(awayDays ?? s.away_days)}

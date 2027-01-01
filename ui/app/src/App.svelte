@@ -28,18 +28,19 @@
   import Podcasts from './screens/Podcasts.svelte'
   import Bookshelf from './screens/Bookshelf.svelte'
   import Dj from './screens/Dj.svelte'
-  import SyncLine from './components/SyncLine.svelte'
   import MeBadge from './components/MeBadge.svelte'
   import { player } from './lib/player.svelte'
   import { dj } from './lib/dj.svelte'
   import Addons, { managerTabs } from './screens/Addons.svelte'
   import Cast from './screens/Cast.svelte'
   import Alerts from './components/icq/Alerts.svelte'
+  import { unread } from './components/icq/unread.svelte'
   import Icq from './screens/Icq.svelte'
   import Remote from './screens/Remote.svelte'
   import Downloader from './screens/Downloader.svelte'
   import { sharedAudioLink } from './lib/downloader-link'
   import { inApp } from '@amp/api'
+  import { call } from './lib/engine'
   import Lab from './screens/Lab.svelte'
   import Placeholder from './screens/Placeholder.svelte'
   import PlayerHandle from './components/PlayerHandle.svelte'
@@ -83,6 +84,13 @@
   onMount(() => { installed.start(); skin.start(); scans.start(); taskbarIcon.start(); geniusBusy.start(); void startDesktopPlayer() })
   onMount(() => playbackSessions.start())
   onMount(watchMissing)
+  onMount(() => {
+    const reconnect = () => {
+      if (inApp() && installed.engines.has('server')) void call('server', 'renew_access').catch(() => {})
+    }
+    window.addEventListener('online', reconnect)
+    return () => window.removeEventListener('online', reconnect)
+  })
   const main = $derived([catalog.music, catalog.library, ...installed.modules.map(m => catalog[m])])
   // Third-party add-ons get #/addon/<id> until they bring a screen of their own (web screens, #17).
   const others: Item[] = $derived(installed.others.map(m => ({
@@ -92,7 +100,7 @@
   import { MediaQuery } from 'svelte/reactivity'
   const phone = new MediaQuery('(max-width: 720px)')
   const canChat = $derived(installed.engines.has('server') &&
-    (installed.edition === 'server' || installed.list.some(m => m.id === 'remote' && m.state === 'running')))
+    installed.engines.has('icq'))
   const addons = $derived([...installed.addons.filter(a => a !== 'lab' || installed.editorVisible).map(a => a === 'downloader' && installed.edition === 'server' ? {...catalog[a],name:'Providers & hitlist',title:'PROVIDERS'} : catalog[a]), ...(canChat ? [catalog.icq] : []), ...others])
   const all = Object.values(catalog)
 
@@ -270,13 +278,13 @@
   onkeydown={e => { if (e.key === 'Escape' && menuOpen) menuOpen = false }}
 />
 
-{#snippet link(item: Item, small = false)}
+{#snippet link(item: Item, small = false, poll = true)}
   {@const working = item.id === 'library' && geniusBusy.busy}
   <a data-part="nav-link" onclick={() => menuOpen = false} href={item.href ?? `#/${item.id}`} class:current={current(item)} class:small aria-current={current(item) && (expanded !== item.id || (folded && !phone.current)) ? 'page' : undefined}
     aria-label={working ? 'Library, Genius is working' : undefined} title={folded ? item.name : undefined}>
     <span class="ico">{#if working}<GeniusWorking size={22} />{:else}<Icon name={item.icon ?? 'puzzle'} size={22} stroke={1.8} />{/if}</span>
     <span class="name">{item.name}</span>
-    {#if item.id === 'icq'}<Alerts />{/if}
+    {#if item.id === 'icq'}<Alerts {poll} />{/if}
     {#if working}<span class="genius-tag" aria-hidden="true">GENIUS…</span>
     {:else if item.id === 'library' && waiting}<span class="badge" title="Songs waiting for analysis">{waiting}</span>{/if}
   </a>
@@ -288,7 +296,7 @@
     <div class="library-top">
       <button class="menu-button" aria-label="All sections" aria-expanded={menuOpen} onclick={()=>menuOpen=!menuOpen}><Logo size={22}/> ▾</button>
       {#each [catalog.music,catalog.library,...main.filter(i=>i.id==='dj'||i.id==='cast'),...(canChat?[catalog.icq]:[])] as item}
-        {@render link(item.id==='music'?{...item,name:'Player'}:item)}
+        {@render link(item.id==='music'?{...item,name:'Player'}:item, false, false)}
       {/each}
       <span class="spacer"></span><a href="#/library/songs" aria-label="Search songs"><Icon name="search" size={20}/></a>
       <a href={canChat?'#/icq/accounts':'#/settings'} aria-label="My profile"><Icon name="settings" size={20}/><MeBadge size={32}/></a>
@@ -311,7 +319,7 @@
         <button class="unfold" aria-controls="main-nav" aria-expanded="false" aria-label="Show menu" title="Show menu" onclick={toggleFold}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
         </button>
-        {#each [...main, ...addons] as item (item.key ?? item.id)}{@render link(item)}{/each}
+        {#each [...main, ...addons] as item (item.key ?? item.id)}{@render link(item, false, false)}{/each}
         <span class="spacer"></span>
         {@render link(catalog.addons)}
       </div>
@@ -330,7 +338,6 @@
       {#each addons as item (item.key ?? item.id)}{@render link(item)}{/each}
       <span class="spacer"></span>
       <span class="navline"></span>
-      <SyncLine />
       {@render parent(catalog.addons, managerTabs, route === 'settings' ? 'settings' : managerTab)}
     </nav>
 
@@ -357,7 +364,7 @@
       {:else if route === 'downloader'}
         <Downloader bind:sharedLink />
       {:else if route === 'icq'}
-        {#if canChat}<Icq />{:else if installed.loaded}<Placeholder title="ICQ" message="Enable Remote and connect to an AMP server to chat." />{/if}
+        {#if canChat}<Icq />{:else if installed.loaded}<Placeholder title="ICQ" message="Connect to an AMP server to chat." />{/if}
       {:else if route === 'remote'}
         <Remote />
       {:else if route === 'cast'}
@@ -490,7 +497,7 @@
   .rail { flex: 0 0 64px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: calc(14px + var(--amp-safe-top)); background: var(--amp-panel); position: sticky; top: 0; align-self: flex-start; min-height: calc(100vh - 74px); box-sizing: border-box; }
   .no-bar .rail { min-height: 100vh; }
   nav a, .rail a {
-    display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+    position: relative; display: flex; align-items: center; gap: 12px; padding: 10px 12px;
     border-radius: var(--amp-radius); text-decoration: none; font-weight: 600; font-size: 15px; color: var(--amp-text);
   }
   .ico { display: grid; place-items: center; flex: none; width: 22px; height: 22px; }
