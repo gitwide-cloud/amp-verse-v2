@@ -741,7 +741,12 @@ impl Server {
         }
         pull.await
     }
-    pub(super) async fn playlist_page(&self, ctx: &Ctx, p: Value) -> Result<Value> {
+    pub(super) async fn playlist_page(
+        &self,
+        ctx: &Ctx,
+        p: Value,
+        revalidate: bool,
+    ) -> Result<Value> {
         let Some(scope) = self.catalog_sync.mirror.scope.as_deref() else {
             return self.send(ctx, "device_playlists", p).await;
         };
@@ -755,10 +760,13 @@ impl Server {
         );
         let mut request = p.clone();
         let cached = read(&dir, scope, &key);
-        let page = if cached
-            .as_ref()
-            .is_some_and(|v| page_is_current(&mut request, v))
-        {
+        let page = if cached.as_ref().is_some_and(|v| {
+            if revalidate {
+                page_is_current(&mut request, v)
+            } else {
+                v["mirror_version"] == p["mirror_version"]
+            }
+        }) {
             cached.ok_or_else(failed)?
         } else {
             match self.send(ctx, "device_playlists", request).await {

@@ -27,7 +27,7 @@ impl Server {
         {
             self.send(ctx, "device_playlists", p).await?
         } else {
-            self.playlist_page(ctx, p).await?
+            self.playlist_page(ctx, p, true).await?
         };
         let peer = self.peer.as_ref().ok_or_else(denied)?;
         use sha2::{Digest, Sha256};
@@ -189,15 +189,17 @@ impl Server {
                 return Err(denied());
             }
             let (device, id) = key.split_once(':').ok_or_else(bad)?;
+            // DJ starts from the authorized local mirror without waiting for a refresh.
             let first = self
                 .playlist_page(
                     ctx,
                     json!({"device":device,"id":id,"from_profile":owner,"offset":0,"limit":200}),
+                    false,
                 )
                 .await?;
             let end = (start + limit).min(first["total"].as_u64().ok_or_else(failed)?);
             for offset in ((start / 200 * 200).max(200)..end).step_by(200) {
-                self.playlist_page(ctx, json!({"device":device,"id":id,"from_profile":owner,"offset":offset,"limit":200})).await?;
+                self.playlist_page(ctx, json!({"device":device,"id":id,"from_profile":owner,"offset":offset,"limit":200}), false).await?;
             }
         }
         self.dj_sources(ctx, &p, false)
