@@ -75,6 +75,7 @@ impl Server {
                 self.handshake_ok = false;
                 self.sessions.clear();
                 self.attach_catalog(ctx, false);
+                ctx.announce("server.identity_changed", json!({}));
                 let relay_ctx = ctx.clone();
                 tokio::spawn(async move {
                     relay_ctx
@@ -171,6 +172,7 @@ impl Server {
                 self.sessions.clear();
                 self.poll(ctx)?;
                 self.attach_catalog(ctx, false);
+                ctx.announce("server.identity_changed", json!({}));
                 relay(ctx);
                 Ok(result)
             }

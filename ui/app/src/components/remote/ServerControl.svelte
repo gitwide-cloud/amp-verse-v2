@@ -6,7 +6,6 @@
   // updates) needs its admin password; the first device to pair sets it if the server has none yet.
   // Pairing codes are only for partner servers (Settings → Partner servers); circles go through Discord.
   import { onMount } from 'svelte'
-  import { resetProfiles } from '../../lib/profiles'
   import { Icon } from '@amp/kit'
   import { call, EngineError } from '../../lib/engine'
   import { hostCommand, inApp } from '@amp/api'
@@ -74,7 +73,6 @@
     pairingWith = 'manual'
     try {
       await call('server', 'connect', { link })
-      resetProfiles()
       address = ''
       manual = false
       await load()
@@ -88,7 +86,7 @@
   }
   async function pair(s: Found) {
     pairingWith = s.address
-    try { await call('server', 'pair_lan', { address: s.address, fingerprint: s.fingerprint }); resetProfiles(); await load(); say(`Paired with ${s.name}.`) }
+    try { await call('server', 'pair_lan', { address: s.address, fingerprint: s.fingerprint }); await load(); say(`Paired with ${s.name}.`) }
     catch (e) { say(e instanceof EngineError && e.code === 'not_implemented' ? 'Pairing by tapping arrives with the next update.' : 'Couldn\'t pair. Make sure both are on the same Wi-Fi.') }
     pairingWith = null
   }
@@ -112,7 +110,7 @@
     opening = false
   }
   async function unpair() {
-    try { await call('server', 'unpair'); resetProfiles(); await load() } catch { say('Couldn\'t forget the server.') }
+    try { await call('server', 'unpair'); await load() } catch { say('Couldn\'t forget the server.') }
   }
 
   // Playback commands need no password from a paired device on the same Wi-Fi.

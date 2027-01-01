@@ -54,6 +54,7 @@ impl Server {
             cfg["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
             ctx.settings().set(cfg)?;
             self.attach_catalog(ctx, false);
+            ctx.announce("server.identity_changed", json!({}));
         } else if !relink && !read_only {
             self.refresh_metadata(ctx, false);
         }
