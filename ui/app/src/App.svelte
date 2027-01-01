@@ -17,7 +17,7 @@
   import Downloader from './screens/Downloader.svelte'
   import { sharedAudioLink } from './lib/downloader-link'
   import { inApp } from '@amp/api'
-  import { call, EngineError } from './lib/engine'
+  import { call, listen, EngineError } from './lib/engine'
   import Lab from './screens/Lab.svelte'
   import Placeholder from './screens/Placeholder.svelte'
   import PlayerBar from './components/PlayerBar.svelte'
@@ -91,8 +91,9 @@
     }
     void refreshRequests()
     const timer = setInterval(refreshRequests, 15000)
+    const unsubscribe = listen(['remote.share_requests_changed', 'core.engines'], () => void refreshRequests())
     document.addEventListener('visibilitychange', refreshRequests)
-    return () => { active = false; clearInterval(timer); document.removeEventListener('visibilitychange', refreshRequests) }
+    return () => { active = false; unsubscribe(); clearInterval(timer); document.removeEventListener('visibilitychange', refreshRequests) }
   })
   let menuOpen = $state(false)
   let sharedLink = $state<string | null>(null)

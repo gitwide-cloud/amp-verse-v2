@@ -125,6 +125,14 @@ fn dispatch(ctx: &Ctx, g: &mut access::Guard, c: &Value) -> Result<Value> {
             "household.json",
             &serde_json::to_vec(&rows).map_err(|_| failed())?,
         )?;
+        // Publish only after the inbox has been durably updated. The signal contains
+        // no requester or playlist identifiers; every viewer re-reads its own inbox.
+        if matches!(
+            c["method"].as_str(),
+            Some("share_request" | "share_grant" | "share_decline" | "share_revoke")
+        ) {
+            ctx.announce("remote.share_requests_changed", json!({}));
+        }
     }
     Ok(result)
 }

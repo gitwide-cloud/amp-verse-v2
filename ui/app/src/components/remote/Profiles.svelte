@@ -5,7 +5,7 @@
   // server says this caller may manage them (the server's own admin view); the server enforces it either way.
   import { onMount } from 'svelte'
   import { Dialog, HoldButton } from '@amp/kit'
-  import { call } from '../../lib/engine'
+  import { call, listen } from '../../lib/engine'
 
   type Visibility = 'public' | 'unlisted' | 'private'
   type Rating = 'all' | 'teen' | 'explicit' | 'adult'
@@ -81,7 +81,8 @@
     }
     void refresh()
     const timer = setInterval(refresh, 15000)
-    return () => clearInterval(timer)
+    const unsubscribe = listen(['remote.share_requests_changed'], () => void refresh())
+    return () => { unsubscribe(); clearInterval(timer) }
   })
 
   function answerLink(p: Profile, request: string, allow: boolean) {
