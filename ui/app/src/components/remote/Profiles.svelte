@@ -28,6 +28,7 @@
   let phase: 'loading' | 'ready' | 'missing' = $state('loading')
   let profiles: Profile[] = $state([])
   let requests: Request[] = $state([])
+  let requestError = $state('')
   let open: string | null = $state(null)
   let busy = $state(false)
   let note = $state('')
@@ -61,7 +62,8 @@
       profiles = Array.isArray(got) ? got : got?.profiles ?? []
       if (loadFailed) note = ''
       loadFailed = false
-      try { requests = await call<Request[]>('remote', 'requests', { status: 'pending' }) } catch { requests = [] }
+      try { requests = await call<Request[]>('remote', 'requests', { status: 'pending' }); requestError = '' }
+      catch (e) { requestError = `Couldn't check access requests: ${(e as Error).message}` }
       phase = 'ready'
     } catch (e) {
       // Older servers have no profiles yet: say nothing and leave Remote as it was.
@@ -179,6 +181,7 @@
 </script>
 
 {#if phase === 'ready'}
+  {#if requestError}<p class="meta" role="status">{requestError} <button class="amp-btn small" disabled={busy} onclick={load}>Retry</button></p>{/if}
   {#if requests.length}
     <section class="panel requests" aria-labelledby="share-req">
       <div class="rhead"><h2 id="share-req">Requests</h2><span class="count" aria-label="{requests.length} waiting">{requests.length}</span></div>
