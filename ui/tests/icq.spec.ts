@@ -18,7 +18,7 @@ async function fixture(page: Page, child = false, history = 1) {
       const r = JSON.parse(String(msg))
       if (r.kind !== 'request') return
       const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
-      if (r.engine === 'core' && r.method === 'manifest') return reply([{ id: 'server' }, { id: 'remote' }])
+      if (r.engine === 'core' && r.method === 'manifest') return reply([{ id: 'server' }, { id: 'icq' }, { id: 'remote' }])
       if (r.engine === 'core' && r.method === 'modules') return reply([
         { id: 'remote', name: 'Remote', title: 'Remote', state: 'running', edition: 'full', kind: 'built_in', menu: { group: 'main' } }
       ])
