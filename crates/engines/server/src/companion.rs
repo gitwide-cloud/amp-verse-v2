@@ -1,6 +1,6 @@
 use super::*;
 use tokio::task::JoinHandle;
-pub(super) struct Poll(JoinHandle<()>);
+pub(super) struct Poll(pub(super) JoinHandle<()>);
 impl Drop for Poll {
     fn drop(&mut self) {
         self.0.abort()
@@ -115,6 +115,24 @@ impl Server {
     }
     pub(super) fn poll(&mut self, ctx: &Ctx) -> Result<()> {
         self.poller = None;
+        self.reconnect = None;
+        self.handshake_ok = false;
+        // Independent of playback-control permissions. Restored credentials are
+        // sufficient; retry when the network comes back, never enroll again.
+        if !self.host && self.peer.is_some() && self.key.is_some() {
+            let c = ctx.clone();
+            self.reconnect = Some(Poll(tokio::spawn(async move {
+                loop {
+                    let reply = c.ask("server", "renew_access", json!({})).await;
+                    let delay = if matches!(reply, Outcome::Ok(_)) {
+                        60
+                    } else {
+                        10
+                    };
+                    tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                }
+            })));
+        }
         if self.host || ctx.settings().get()["accept_commands"] != true {
             return Ok(());
         }

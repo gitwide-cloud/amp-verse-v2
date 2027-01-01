@@ -776,7 +776,9 @@ async fn source_list_with_no_matches_is_visible_and_fills_in_place() {
         engine: "playlists".parse().unwrap(),
         method: "get".into(),
         params: json!({"id":id,"dj_scope":true}),
-        origin: Origin::Engine { engine: "dj.ai".parse().unwrap() },
+        origin: Origin::Engine {
+            engine: "dj.ai".parse().unwrap(),
+        },
     };
     let mix = dispatch(Playlists::default(), r, &ctx).await.unwrap();
     assert_eq!(mix["song_ids"], json!(["rescanned"]));
@@ -801,7 +803,7 @@ async fn people_playlist_play_and_copy_recheck_access_and_do_not_touch_owner() {
     fake.replies
         .lock()
         .unwrap()
-        .insert("remote.share_items".into(), Outcome::Ok(items.clone()));
+        .insert("icq.share_items".into(), Outcome::Ok(items.clone()));
     fake.replies.lock().unwrap().insert("server.device_playlists".into(),Outcome::Ok(json!({"device":"sender","id":"mix","source":"abc","song_ids":["one","two","one"],"total":3})));
     let expected = json!(["server:abc:one", "server:abc:two", "server:abc:one"]);
     let dj_get = || {
@@ -862,7 +864,7 @@ async fn people_playlist_play_and_copy_recheck_access_and_do_not_touch_owner() {
         fake.replies
             .lock()
             .unwrap()
-            .insert("remote.share_items".into(), Outcome::Ok(inaccessible));
+            .insert("icq.share_items".into(), Outcome::Ok(inaccessible));
         assert_eq!(
             dispatch(Playlists::default(), dj_get(), &ctx)
                 .await

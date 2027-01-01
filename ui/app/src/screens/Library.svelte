@@ -462,7 +462,7 @@
   // The "Set up your library" guide above has its own Add a music folder; don't offer a second one.
   const setupShown = (() => { try { return localStorage.getItem('amp.librarySetup.hidden') !== '1' } catch { return true } })()
 
-  // Songs are always listed on the server; who sees lists and what's backed up is set in Remote › Profiles.
+  // Songs are always listed on the server; who sees lists and what's backed up is set in ICQ › Accounts.
 
   async function retryAnalysis(id: string) {
     try { await call('genius', 'analyze', { ids: [id], priority: 'normal' }); say('Analysing it again in the background') }

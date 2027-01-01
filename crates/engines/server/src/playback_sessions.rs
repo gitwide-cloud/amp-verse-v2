@@ -290,7 +290,7 @@ async fn only_live_same_profile_visible_sessions_can_transfer_with_source_consen
     let profile = |name: &str, visible: bool| {
         core.replies.lock().unwrap().extend([
             (
-                "remote.profile_dispatch".into(),
+                "icq.profile_dispatch".into(),
                 Outcome::Ok(json!({"profile":name,"limits":{}})),
             ),
             ("library.has_songs".into(), Outcome::Ok(json!([visible]))),

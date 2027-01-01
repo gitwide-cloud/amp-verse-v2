@@ -202,34 +202,24 @@ async fn start_inner(
             .map_err(|_| io::Error::other("Automatic DJ failed to start"))?;
     }
     #[cfg(any(feature = "server", feature = "mobile", feature = "desktop-host"))]
-    let clients = core.clone();
-    #[cfg(any(feature = "server", feature = "mobile", feature = "desktop-host"))]
     core.install(move || {
         if desktop_version.is_some() && matches!(host, Host::Desktop) {
-            if cfg!(feature = "remote") {
-                return amp_server_engine::Server::desktop();
-            }
-            let clients = clients.clone();
-            let remote = "remote".parse().unwrap();
-            amp_server_engine::Server::lite_desktop(move || {
-                clients
-                    .engine_status(&remote)
-                    .is_some_and(|(_, state)| state == "running")
-            })
+            amp_server_engine::Server::desktop()
         } else {
             amp_server_engine::Server::new(matches!(host, Host::Server))
         }
     })
     .await
     .map_err(|_| io::Error::other("Server engine failed to start"))?;
+    #[cfg(any(feature = "server", feature = "mobile", feature = "desktop-host"))]
+    core.install(amp_icq::Icq::default)
+        .await
+        .map_err(|_| io::Error::other("ICQ failed to start"))?;
     #[cfg(all(
         not(target_os = "android"),
         any(feature = "server", feature = "desktop-host")
     ))]
     if matches!(host, Host::Server) || desktop_version.is_some() {
-        core.install(amp_icq::Icq::default)
-            .await
-            .map_err(|_| io::Error::other("ICQ failed to start"))?;
         core.install(|| amp_server_engine::circles::Circles)
             .await
             .map_err(|_| io::Error::other("Circles failed to start"))?;

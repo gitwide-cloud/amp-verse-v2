@@ -641,8 +641,8 @@ pub(super) fn host_only(engine: &str, method: &str, params: &Value) -> bool {
                 || (method == "inspect" && params.get("path").is_some())
                 || (method == "grant" && params["permission"] == "podcasts.transcript")
         }
-        // Remote profile administration goes through profile_dispatch (admin_profile).
-        "remote" => admin_profile(method),
+        // ICQ profile administration goes through profile_dispatch (admin_profile).
+        "icq" => admin_profile(method),
         // Key setup, and playing an arbitrary file path on the server.
         "genius" => matches!(method, "setup" | "set_key"),
         "player" => method == "play_file",
@@ -650,7 +650,7 @@ pub(super) fn host_only(engine: &str, method: &str, params: &Value) -> bool {
     }
 }
 fn admin_allowed(engine: &str, method: &str, params: &Value) -> bool {
-    if engine == "remote" {
+    if engine == "icq" {
         return admin_profile(method);
     }
     if engine == "core" && !matches!(params["engine"].as_str(), Some("ui" | "player")) {
@@ -808,8 +808,8 @@ fn unlocked_admin_reaches_screens_but_never_host_actions() {
         ("downloader", "queue"),
         ("podcasts", "list"),
         ("cast", "outputs"),
-        ("remote", "requests"),
-        ("remote", "share_grant"),
+        ("icq", "requests"),
+        ("icq", "share_grant"),
         ("library", "set_visibility"),
         ("playlists", "rename"),
         ("genius", "analyze"),
@@ -834,7 +834,7 @@ fn unlocked_admin_reaches_screens_but_never_host_actions() {
             "grant",
             json!({"permission":"podcasts.transcript"}),
         ),
-        ("remote", "profile_set_role", json!({})),
+        ("icq", "profile_set_role", json!({})),
     ] {
         assert!(host_only(engine, method, &params), "{engine}.{method}");
     }
@@ -1064,7 +1064,7 @@ async fn native_view_reconnects_until_revoked_and_dispatches_by_role() {
     let lan: IpAddr = "192.168.1.21".parse().unwrap();
     // #337: an unlocked admin may set roles from another device; web_admin re-checks authority.
     let _ = site
-        .dispatch(&session, req("remote", "profile_set_role"), lan)
+        .dispatch(&session, req("icq", "profile_set_role"), lan)
         .await;
     assert_eq!(
         fake.calls.lock().unwrap().pop().unwrap().method,

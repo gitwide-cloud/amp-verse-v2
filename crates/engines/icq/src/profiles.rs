@@ -1,5 +1,5 @@
 use super::*;
-pub(super) const METHODS: &[&str] = &[
+pub(crate) const METHODS: &[&str] = &[
     "profiles",
     "profile_dispatch",
     "profile_capabilities",
@@ -126,6 +126,7 @@ fn dispatch(ctx: &Ctx, g: &mut access::Guard, c: &Value) -> Result<Value> {
             "household.json",
             &serde_json::to_vec(&rows).map_err(|_| failed())?,
         )?;
+        ctx.announce("icq.profiles", json!({}));
     }
     Ok(result)
 }
@@ -238,7 +239,7 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                 row[k] = v;
             }
         }
-        return Ok(Value::Null);
+        return Ok(json!({"profile":rows.iter().find(|r|owns(r,dev)).map(|r|r["id"].clone())}));
     }
     let linked_admin = own.is_some_and(|r| {
         r["role"] == "admin" && r["child"] != true && r["pending"]["role"] != "user"
@@ -908,8 +909,8 @@ mod tests {
     #[tokio::test]
     async fn installer_owns_roles_across_restart_and_host_changes() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = std::sync::Arc::new(FakeCore::default())
-            .ctx("remote".parse().unwrap(), dir.path().into());
+        let ctx =
+            std::sync::Arc::new(FakeCore::default()).ctx("icq".parse().unwrap(), dir.path().into());
         let send = |dev: &str, m: &str, p: Value| {
             dispatch(
                 &ctx,
@@ -970,8 +971,8 @@ mod tests {
     #[tokio::test]
     async fn legacy_owner_requires_local_confirmation_and_survives_migration() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = std::sync::Arc::new(FakeCore::default())
-            .ctx("remote".parse().unwrap(), dir.path().into());
+        let ctx =
+            std::sync::Arc::new(FakeCore::default()).ctx("icq".parse().unwrap(), dir.path().into());
         let mut rows = vec![
             json!({"id":"original","name":"Dad","devices":[{"id":"phone"}],"role":"admin","child":false}),
         ];
@@ -1008,8 +1009,8 @@ mod tests {
     #[tokio::test]
     async fn icq_roster_requires_a_real_link_and_ignores_claimed_identity() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = std::sync::Arc::new(FakeCore::default())
-            .ctx("remote".parse().unwrap(), dir.path().into());
+        let ctx =
+            std::sync::Arc::new(FakeCore::default()).ctx("icq".parse().unwrap(), dir.path().into());
         let mut rows = vec![
             json!({"id":"kid","name":"Kid","devices":[{"id":"phone"}],"parents":["dad"],"child":true,"role":"admin"}),
             json!({"id":"dad","name":"Dad","devices":[{"id":"host"}],"role":"admin"}),
@@ -1057,7 +1058,7 @@ mod tests {
 
     #[tokio::test]
     async fn profile_deadlines_cover_server_calls_without_extending_internal_dispatch() {
-        let manifest = Remote::default().manifest();
+        let manifest = crate::Icq::default().manifest();
         let deadline = |name: &str| {
             manifest
                 .methods
@@ -1084,8 +1085,8 @@ mod tests {
     #[tokio::test]
     async fn client_claims_restricted_profile_and_any_linked_device_can_answer_once() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = std::sync::Arc::new(FakeCore::default())
-            .ctx("remote".parse().unwrap(), dir.path().into());
+        let ctx =
+            std::sync::Arc::new(FakeCore::default()).ctx("icq".parse().unwrap(), dir.path().into());
         let mut g = access::Guard::default();
         let mut send = |device: &str, method: &str, params: Value| {
             dispatch(
@@ -1133,8 +1134,8 @@ mod tests {
     #[tokio::test]
     async fn new_controllers_are_restricted_until_admin_unlock() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = std::sync::Arc::new(FakeCore::default())
-            .ctx("remote".parse().unwrap(), dir.path().into());
+        let ctx =
+            std::sync::Arc::new(FakeCore::default()).ctx("icq".parse().unwrap(), dir.path().into());
         let mut guard = access::Guard::default();
         let mut send = |dev: &str, m: &str, admin: bool| {
             dispatch(
@@ -1172,8 +1173,8 @@ mod tests {
         // #337: Dad unlocks admin on his laptop (not the server). He sees manage controls,
         // sets Kenny's limits and Wife's role, and both take effect without a reconnect.
         let dir = tempfile::tempdir().unwrap();
-        let ctx = std::sync::Arc::new(FakeCore::default())
-            .ctx("remote".parse().unwrap(), dir.path().into());
+        let ctx =
+            std::sync::Arc::new(FakeCore::default()).ctx("icq".parse().unwrap(), dir.path().into());
         let mut guard = access::Guard::default();
         let mut send = |device: &str, m: &str, admin: bool, params: Value| {
             dispatch(
@@ -1256,8 +1257,8 @@ mod tests {
     #[tokio::test]
     async fn authority_follows_the_profile_after_manual_demotion() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = std::sync::Arc::new(FakeCore::default())
-            .ctx("remote".parse().unwrap(), dir.path().into());
+        let ctx =
+            std::sync::Arc::new(FakeCore::default()).ctx("icq".parse().unwrap(), dir.path().into());
         let mut guard = access::Guard::default();
         let mut send = |m: &str, admin: bool, local: bool, params: Value| {
             dispatch(
@@ -1309,7 +1310,7 @@ mod tests {
     async fn device_identity_privacy_and_child_limits_survive_restart() {
         let dir = tempfile::tempdir().unwrap();
         let core = std::sync::Arc::new(FakeCore::default());
-        let ctx = core.ctx("remote".parse().unwrap(), dir.path().into());
+        let ctx = core.ctx("icq".parse().unwrap(), dir.path().into());
         let mut g = access::Guard::default();
         assert!(
             handle(

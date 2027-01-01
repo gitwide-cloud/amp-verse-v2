@@ -8,7 +8,7 @@ impl Server {
         caller: &str,
     ) -> Result<Value> {
         let m = "profile_call";
-        if caller != "remote" {
+        if caller != "icq" {
             return Err(denied());
         }
         if self.host {
@@ -63,21 +63,14 @@ impl Server {
 pub(super) async fn profile_identity(ctx: &Ctx, device: &str, p: &Value) -> Result<Value> {
     match ctx
         .ask(
-            "remote",
+            "icq",
             "profile_dispatch",
             json!({"method":"identity","device":device,"params":{"as_profile":p["as_profile"]}}),
         )
         .await
     {
         Outcome::Error(e) if e.code == ErrorCode::NotInstalled && p["as_profile"].is_null() => {
-            if ctx
-                .data_dir()
-                .parent()
-                .ok_or_else(failed)?
-                .join("remote/household.json")
-                .try_exists()
-                .map_err(|_| failed())?
-            {
+            if Server::has_household(ctx)? {
                 return Err(denied());
             }
             Ok(Value::Null)

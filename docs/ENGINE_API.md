@@ -188,7 +188,7 @@ Client IDs, theme names and state keys are nonblank, at most 128 UTF-8 bytes and
 
 The optional `library.songs` filters apply together before paging. `total` counts all matching rows. `device` uses the displayed location. `analysis` accepts `done` (including yours and new_cues), `waiting` (including running), or `failed`. `genre` matches part of one genre separated by semicolon, slash or comma. `tag` matches part of title, artist, album, album artist, year, genre, comment or grouping. Both ignore case. `bpm_min`, `bpm_max`, `energy_min` and `energy_max` include both endpoints and exclude unknown measurements. Energy uses 1–10. `keys` matches any listed Camelot key. Rows expose nullable strings `genre`, `album` and `year`. Older paired catalogs lack these tags until refreshed.
 
-Local screens can request `library.songs_by_ids {ids}` for up to 2,000 IDs. It returns `{songs, missing}` from the local and paired indexes. Each array keeps input order and repeats. `playlists.get {id, with_songs: N}` adds matching SongRow objects for the first N IDs (0–2,000) and preserves the original song_ids. Missing IDs have no row. Local `library.stats` adds device_names for location filters even if the first page is from one device. In `remote.profiles`, each visible device has a boolean `this` from the authenticated device ID.
+Local screens can request `library.songs_by_ids {ids}` for up to 2,000 IDs. It returns `{songs, missing}` from the local and paired indexes. Each array keeps input order and repeats. `playlists.get {id, with_songs: N}` adds matching SongRow objects for the first N IDs (0–2,000) and preserves the original song_ids. Missing IDs have no row. Local `library.stats` adds device_names for location filters even if the first page is from one device. In `icq.profiles`, each visible device has a boolean `this` from the authenticated device ID.
 
 The library.songs page adds did_you_mean, null until a correction is available. Each SongRow adds nullable artist, bpm, Camelot key, energy on a 1–10 scale and art. Art is a PNG data URL generated at scan time, bounded to 48 pixels per side. Identical artwork in a scan shares one thumbnail. Cues is a count on the row, while library.song keeps its cues array. cues_yours indicates manual cues. Match is exact until the shared matcher finds fuzzy hits.
 
@@ -1091,10 +1091,10 @@ Local UI, 5000 ms to enqueue or query. This is asynchronous and never starts fro
 - Active readers retain a consistent analysis snapshot through the current playback or edit. Publish a validated replacement atomically for later reads. Authorization changes still apply immediately.
 
 ### Household device links
-- Paired LAN or trusted VPN clients use `remote.profile_create {name}` and receive `{id, linked}`. New personal profiles start restricted. Naming a provisional profile retains its ID. Admin-created profiles start unlinked.
-- `remote.profile_link {profile, password?}` returns `{profile, pending:true}` when approval is needed. Admins can bypass it. The optional profile password is checked before creating a request.
-- `remote.profiles {}` includes `can_bypass`, requester-only `link_status` (pending or approved), and `link_requests [{request, name, expires}]` for linked devices and admins. Expiry is Unix milliseconds.
-- `remote.profile_answer_link {profile, request, allow}` consumes a pending decision once. The requesting device completes a signed Sync within ten minutes of requesting. A password change cancels outstanding approvals. Profile methods use LocalUi and a 135-second deadline. The server derives identity from the verified pairing.
+- Paired LAN or trusted VPN clients use `icq.profile_create {name}` and receive `{id, linked}`. New personal profiles start restricted. Naming a provisional profile retains its ID. Admin-created profiles start unlinked.
+- `icq.profile_link {profile, password?}` returns `{profile, pending:true}` when approval is needed. Admins can bypass it. The optional profile password is checked before creating a request.
+- `icq.profiles {}` includes `can_bypass`, requester-only `link_status` (pending or approved), and `link_requests [{request, name, expires}]` for linked devices and admins. Expiry is Unix milliseconds.
+- `icq.profile_answer_link {profile, request, allow}` consumes a pending decision once. The requesting device automatically completes a signed handshake within ten minutes of requesting. A password change cancels outstanding approvals. Profile methods use LocalUi and a 135-second deadline. The server derives identity from the verified pairing.
 
 ### Profile playlists
 

@@ -33,8 +33,10 @@ test('Lite opens installed Remote from the sidebar and saved add-on links', asyn
         ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok: lists }))
         return
       }
-      const ok = r.engine === 'core' && r.method === 'modules' ? modules
-        : r.engine === 'remote' && r.method === 'profiles' ? profiles : []
+      const ok = r.engine === 'core' && r.method === 'manifest' ? ['server','icq','remote','custom'].map(id => ({id,state:'running'}))
+        : r.engine === 'server' && r.method === 'icq' && r.params.op === 'directory' ? {enabled:true,host:false,me:{id:'p',name,admin:false,child:false},profiles:[]}
+        : r.engine === 'core' && r.method === 'modules' ? modules
+        : r.engine === 'icq' && r.method === 'profiles' ? profiles : []
       ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
     })
   })
@@ -47,8 +49,7 @@ test('Lite opens installed Remote from the sidebar and saved add-on links', asyn
   await expect(screen).toBeVisible()
   await expect(page.getByText(/doesn't have a screen/)).toHaveCount(0)
   await page.setViewportSize({ width: 390, height: 844 })
-  const toggle = page.getByRole('button', { name: 'Profiles', exact: true })
-  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
+  await page.goto('http://127.0.0.1:18790/#/icq/accounts')
   const rows = page.locator('.dev').filter({ hasText: 'Rename' })
   await expect(rows).toHaveCount(3)
   for (const row of await rows.all()) {
@@ -56,14 +57,14 @@ test('Lite opens installed Remote from the sidebar and saved add-on links', asyn
     const unlink = await row.getByRole('button', { name: 'Unlink' }).boundingBox()
     expect(unlink!.x - rename!.x - rename!.width).toBeCloseTo(8, 0)
   }
-  await page.getByRole('button', { name: 'View (parent)' }).click()
+  await page.locator('button.row').filter({hasText:'Junior'}).click()
   const junior = page.getByRole('complementary', { name: 'Junior' })
   await expect(junior).toBeVisible()
-  await expect(page).toHaveURL(/#\/addon\/remote$/)
+  await expect(page).toHaveURL(/#\/icq\/accounts$/)
   const before = reads
   await page.goto('http://127.0.0.1:18790/#/library')
   await expect(screen).toBeHidden()
-  await page.goto('http://127.0.0.1:18790/#/remote')
+  await page.goto('http://127.0.0.1:18790/#/icq/accounts')
   await expect(junior).toBeVisible()
   expect(reads).toBe(before)
   await page.locator('button.row').filter({ hasText: 'Dad' }).click()
