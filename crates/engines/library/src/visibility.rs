@@ -433,12 +433,14 @@ impl LibraryEngine {
                 ids,
                 folder,
                 playlist,
+                playlists,
                 visibility,
             } = parse(p)?;
             let ids = ids.unwrap_or_default();
             if usize::from(!ids.is_empty())
                 + usize::from(folder.is_some())
                 + usize::from(playlist.is_some())
+                + usize::from(playlists.is_some())
                 != 1
             {
                 return Err(bad());
@@ -458,16 +460,27 @@ impl LibraryEngine {
                         .map(|l| l.id.clone()),
                 );
                 json!({"changed":changed.len()})
-            } else if let Some(id) = playlist {
-                if id.trim().is_empty() || id.len() > 256 {
+            } else if playlist.is_some() || playlists.is_some() {
+                let ids = playlists.unwrap_or_else(|| playlist.into_iter().collect());
+                if ids.is_empty() || ids.len() > 4096 || ids.iter().any(|id| id.trim().is_empty() || id.len() > 256) {
                     return Err(bad());
                 }
-                if let Some(level) = visibility {
-                    next.playlists.insert(id, level);
-                } else {
-                    next.playlists.remove(&id);
+                let mut count = 0;
+                for id in ids {
+                    if next.playlists.get(&id).copied() == visibility {
+                        continue;
+                    }
+                    if let Some(level) = visibility {
+                        next.playlists.insert(id, level);
+                    } else {
+                        next.playlists.remove(&id);
+                    }
+                    count += 1;
                 }
-                json!({"changed":1})
+                if count == 0 {
+                    return Ok(json!({"changed":0}));
+                }
+                json!({"changed":count})
             } else {
                 if ids.is_empty() || ids.len() > 20000 {
                     return Err(bad());
