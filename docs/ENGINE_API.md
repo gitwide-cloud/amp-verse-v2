@@ -933,7 +933,7 @@ Library calls `playlists.dj_plan_list` with a stable hash of the app, export loc
 
 ### Cue review and learning (#256)
 
-Claude can wire the Analysis screen to these methods. Only the local UI can answer or undo a suggestion. Reanalysis and partner updates can propose cues. Neither may add, move or delete a saved cue.
+Local Codex can wire the Analysis screen to these methods. Only the local UI can answer or undo a suggestion. Reanalysis and partner updates can propose cues. Neither may add, move or delete a saved cue.
 
 | Method | Parameters | Result |
 |---|---|---|
@@ -972,7 +972,7 @@ Both methods require LocalUi and have a 5 s timeout.
 
 Desktop and server speech jobs offer timed text through Core after saving a transcript. The official Bookshelf package declares Podcasts as an optional target. Its new `podcasts.transcript` grant requires approval. Declining or revoking it leaves local transcription available. An update approval alone never enables sharing. The host retains a grant on update only when the prior package declared it and the user granted it. The standalone process checks the handshake grants and live grant changes before sending text. Core checks the active grant again before routing. Disabling either add-on stops new deliveries.
 
-#### Add-ons screen handoff for Claude
+#### Add-ons screen integration
 
 On desktop and server, show a separate, initially off switch in Bookshelf permissions. Android has no speech worker and omits this permission. Explain that enabling it sends timed text for matching downloaded episodes to Podcasts on this computer for sponsor detection. Skip this permission in bulk grants. Neither turning on automatic transcription nor enabling ad skipping gives permission to share.
 

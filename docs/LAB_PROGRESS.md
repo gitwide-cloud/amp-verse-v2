@@ -73,9 +73,9 @@ The native worker requests up to 64 KiB at a time from the bound Lab add-on and 
 to a fresh document. Mismatched ranges (including an outdated Lab), broken transfers
 and failed writes reject the command and trigger deletion of the incomplete document.
 The screen should display this failure without retrying as a whole-recording export.
-Screen wiring remains with Claude.
+Local Codex handles screen wiring.
 
-### Names for Claude (#74)
+### Screen integration names (#74)
 
 Use `recordings_info` instead of browser-only labels on supported Lab versions.
 After the user confirms a name, call `rename` with a recording or project ID and the name.

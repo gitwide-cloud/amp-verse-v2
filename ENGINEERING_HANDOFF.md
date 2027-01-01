@@ -2,12 +2,35 @@
 
 Last verified 2027-01-01 against Alpha 74. Start with [AGENTS.md](AGENTS.md) and current open [codex issues](https://github.com/gitwide-cloud/amp-verse-v2/issues?q=is%3Aissue+is%3Aopen+label%3Acodex), including comments. Treat this as a dated operational snapshot. Recheck versions, devices and service health before changing anything.
 
+## Independent workspace and new Codex sessions
+
+Select **V:\AMPVerse-v2\Import333** as the local Codex project folder. Name it **AMPverse V2**. Start a new local chat in that folder. Read [AGENTS.md](AGENTS.md) and this document. No previous chat, combined project or V1 files are required. Pedro owns the project. ChatGPT leads architecture, design and independent review. Local Codex implements and tests all layers, builds, signs and deploys.
+
+```powershell
+. V:\AMPVerse-v2\Enter-Import333.ps1
+Get-Location
+git status -sb
+git rev-parse HEAD
+git rev-parse --git-common-dir
+git worktree list
+git ls-remote origin HEAD
+```
+
+Workspace branch at separation **docs/v2-workspace** was created from **04bd70f267f64c6ec83ba83ea39d976121f7a991**, the handoff on top of tested Alpha 74. Use the live HEAD command above for the documentation commit and subsequent changes. The previous local branch alpha/73-stream-roaming at 4127a8a remains available. It was two commits ahead of its tracking branch and backed by fix/73-cache-ci. Avoid switching to stale main or merging other work automatically.
+
+### What is shared intentionally
+
+- V: maps to `\\LAG-qnap\Dev`. Import333 is an existing linked worktree of the dedicated AMPverse V2 Git repository. The shared object store and refs live in `V:\AMPVerse-v2\Source\.git`. Keep that directory intact. Source itself was on codex/source-upload-319 with an unresolved merge in remote/src/profiles.rs and server/src/lib.rs and web_server.rs. Do not resolve, prune, reset or clean those worktrees as part of setup.
+- The local parent AGENTS.md enforces V: storage. The machine-local Enter-Import333.ps1 wraps the legacy Enter.ps1 which selects Source and redirects TEMP, TMP, Cargo, Rust, pnpm, Playwright and LOCALAPPDATA to Build. The wrapper returns to Import333, trusts only the extra specific worktree path in this process, selects the installed Android tools and allocates a fresh test profile path. Do not run the legacy script alone for current work. Use a fresh shell for production diagnostics so development redirects do not obscure installed state.
+- The Windows account, Git credential helper, protected signing identities, Visual Studio tools, Node, GitHub Actions and separate GitWide hosting remain external. OFFICECOMP and authorized Android devices are runtime/test endpoints. Credentials do not belong in the checkout. No tracked application or build-script path to the old combined workspace was found.
+- If the share cannot create pnpm links, use the hosted clean CI build from the pushed branch. Do not change global Git safety, Windows permissions or pnpm settings to work around share limitations. Keep temporary local experiments under Build. The app workflow runs on pushes, while release artifacts and publication are separate steps.
+
 ## Where to start
 
 | Resource | Role |
 | --- | --- |
 | ROG Windows laptop | Build/signing machine and client. Restarting it should not take down the household server. Avoid interrupting media use. |
-| `V:\AMPVerse-v2\Import333` | Existing Git checkout on mapped NAS drive V:. The checkout was on Alpha 73 during release work. Check branch, status and HEAD before building. Use a separate local checkout if the share is slow. |
+| `V:\AMPVerse-v2\Import333` | Active Codex root. Keep builds on V: or GitHub Actions. |
 | `V:\AMPVerse-v2\Build` | External build cache, Rust homes (`cargo`, `rustup`), targets, Android tools and artifacts. Keep outside Git. |
 | `Build\android` | JDK in `jdk`, SDK in `sdk`, NDK in `sdk\ndk\29.0.14206865`, ADB in `sdk\platform-tools`. Build Tools 36.0.0 used for verification. Ignore obsolete V1 downloader SDK paths. |
 | `Build\artifacts\AMP74-3e2f997` | Verified CI ZIPs, extracted packages, APK signing work area, signed catalog and final `publish` directory. Alpha 71 reference files are under `AMP71-df11dbf\publish`. Never reuse a release staging folder for another SHA. |
@@ -20,21 +43,21 @@ Last verified 2027-01-01 against Alpha 74. Start with [AGENTS.md](AGENTS.md) and
 - [Repository](https://github.com/gitwide-cloud/amp-verse-v2) defaults to `main`. [PR #368](https://github.com/gitwide-cloud/amp-verse-v2/pull/368) was open from `alpha/74-icq-reconnect` to `alpha/73-stream-roaming`. Do not assume main contains the release. Older draft #367 is superseded.
 - [Alpha 74](https://github.com/gitwide-cloud/amp-verse-v2/releases/tag/v2.0.0-alpha.74) is a published prerelease built at `3e2f99777e211531e1230e95d140faa8e2050002`. The subsequent PR head `d9eef5bee283d9bf73884de0bc75634ad04544e0` changed only `ui/tests/icq.spec.ts`. Use that tested head for follow-up work. The test manifest must include both server and ICQ.
 - Alpha 73 playback changes from `fix/73-cache-ci` are included. The Alpha 72/73 release drafts were never the public update channel. Do not promote them over 74.
-- For a fresh working tree, run the following from a directory with space. Compare main and the current PR before integrating. Do not reset an existing checkout.
+- Only for disaster recovery in a separate empty location under the V2 tree, run the following. Compare main and the current PR before integrating. Do not reset an existing checkout.
 
 ```powershell
 git clone https://github.com/gitwide-cloud/amp-verse-v2.git amp-v2-work
 Set-Location amp-v2-work
 git fetch origin --tags
 git status -sb
-git switch -c work/next d9eef5bee283d9bf73884de0bc75634ad04544e0
+git switch -c work/next origin/docs/v2-workspace
 git log --oneline HEAD..origin/main
 git diff --stat v2.0.0-alpha.74 HEAD
 ```
 
 ## Build and CI
 
-Use PowerShell 7.3+, Git, Node 24, pnpm 11.25.0, Rust 1.100.1 with rustfmt and Clippy, Python, FFmpeg, CMake and platform build tools. Windows needs MSVC C++ tools, Windows SDK, WebView2 and NSIS. Linux packages are listed in [test-build.yml](.github/workflows/test-build.yml), including WebKitGTK 4.1, GTK dependencies, ALSA, D-Bus and Opus. For Android use Java 17, SDK, NDK, both Rust targets and the environment in [ANDROID.md](docs/ANDROID.md). CI is authoritative for exact flags and staging.
+Use PowerShell 7.3+, Git, Node 24, pnpm 11.25.0, Rust 1.100.1 with rustfmt and Clippy, Python, FFmpeg, CMake and platform build tools. Windows needs MSVC C++ tools, Windows SDK, WebView2 and NSIS. Linux packages are listed in [test-build.yml](.github/workflows/test-build.yml), including WebKitGTK 4.1, GTK dependencies, ALSA, D-Bus and Opus. For Android use Java 17, SDK, NDK, both Rust targets and the environment in [ANDROID.md](docs/ANDROID.md). CI is authoritative for exact flags and staging. On the ROG, Enter.ps1 redirects CARGO_TARGET_DIR. For clean builds set it to a fresh directory under Build. Workflow-relative target paths assume the default Cargo target directory on hosted runners.
 
 ```powershell
 # Repository root. Check exit status after each command.

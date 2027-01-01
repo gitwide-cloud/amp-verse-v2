@@ -2,20 +2,19 @@
 
 Read this at the start of every session, before any other work.
 
-## Before each phase
+## Responsibility and scope
 
-1. List the open issues labelled `codex`:
-   `gh issue list --repo gitwide-cloud/amp-verse-v2 --label codex --state open`
-2. Read each one **with all of its comments**. A later comment overrides the parts of the issue it names.
-3. An issue that says it replaces a phase of `CODEX_START_V2.md` wins over that phase.
-4. Fold the issues into the batch where they fit. Build, test and release each one without waiting for a reply.
-5. In each PR, write `Closes #N` for every issue it completes. Before you start, comment on an issue if something in it is unclear or wrong, saying what you'll do instead.
+- Pedro is project owner. He sets priorities, release scope and acceptance criteria.
+- ChatGPT is technical lead for architecture, design and independent code review. Record the reviewed revision and any outstanding findings. An implementation self-check is not an independent review.
+- Local Codex implements and tests the entire application, including screens, engine contracts, packaging, signing, deployment and release verification. Coordinate UI and engine changes together. Preserve existing behavior and design unless a change is requested.
+- Earlier role assignments in historical logs and handoffs are retired. Keep their functional requirements, security constraints and evidence. No other agent owns a subsystem or has merge authority.
 
-## Who owns what
+## Start each session
 
-- Engines, hosts, packaging, CI, tests, releases, and merging Codex's own PRs: Codex.
-- Screens: `ui/kit` and `ui/app` (except `ui/app/src/routes/dev/`): Claude. Claude merges its own screen PRs once CI is green; don't wait for them or merge them yourself. Before a release, pull main so the latest screens are in it. Don't restyle these. If an engine change breaks a screen, fix only what's needed to keep it compiling and say so in the PR.
-- When a screen needs data an engine doesn't give yet, Claude opens a `codex` issue with the exact fields.
+1. Read this file and [ENGINEERING_HANDOFF.md](ENGINEERING_HANDOFF.md). On the ROG open only `V:\AMPVerse-v2\Import333` and dot-source `V:\AMPVerse-v2\Enter-Import333.ps1` in a new PowerShell session. Confirm the checkout, branch, status, worktrees and upstream before editing. Leave sibling worktrees and unfinished merges alone.
+2. Read open issues labelled `codex` and their comments. Later clarifications override earlier issue details and relevant phases of CODEX_START_V2.md. Apply only the assigned scope. Never treat a backlog item as automatic permission to publish, message others or change a live system.
+3. Maintain API compatibility, test with isolated data and document any limitations. Check main and the current integration branch before release. Link completed issues in PRs. Verify artifacts, signatures and update compatibility before deployment. Documentation or workspace changes alone do not warrant a release.
+4. Keep local development, staging, caches and test profiles under `V:\AMPVerse-v2`. Keep keys and OS-managed tools in their existing protected locations. Do not use the combined workspace, Public share or private V1 archive as a dependency.
 
 ## Rules that always apply
 
