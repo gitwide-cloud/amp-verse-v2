@@ -108,7 +108,7 @@ fn away_method(packet: &Value) -> bool {
         ) => true,
         Some("profile_call") => matches!(
             packet["params"]["method"].as_str(),
-            Some("profiles" | "share_items")
+            Some("profiles" | "share_items" | "requests" | "share_request" | "share_grant" | "share_decline" | "share_grants" | "share_revoke")
         ),
         _ => false,
     }
@@ -783,7 +783,7 @@ impl Server {
             }
             return if method == "playlist_backup" {
                 let ack = self.playlist_transfers.accept(ctx, &device, &p)?;
-                if ack["changed"].is_boolean() {
+                if ack["changed"].is_boolean() || ack["unchanged"] == true {
                     Self::register_snapshot(ctx, &device).await?;
                 }
                 Ok(ack)
@@ -1367,6 +1367,7 @@ impl Server {
             if let Some(reply) = self.mirrored(ctx, m, &p) {
                 return Ok(json!({"reply":reply}));
             }
+            let read_only = matches!(p["method"].as_str(), Some("profiles" | "share_items" | "requests" | "share_grants" | "profile_visibility_overview" | "profile_capabilities" | "borders"));
             let relink = matches!(
                 p["method"].as_str(),
                 Some("profile_link" | "profile_unlink" | "profile_create")
@@ -1389,7 +1390,7 @@ impl Server {
                 cfg["catalog_epoch"] = json!(format!("{:032x}", rand::random::<u128>()));
                 ctx.settings().set(cfg)?;
                 self.attach_catalog(ctx, false);
-            } else if !relink {
+            } else if !relink && !read_only {
                 self.refresh_metadata(ctx, false);
             }
             return Ok(json!({"reply":reply}));
