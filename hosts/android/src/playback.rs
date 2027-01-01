@@ -54,6 +54,7 @@ pub extern "system" fn Java_cloud_gitwide_ampverse_v2_AmpPlaybackService_transpo
         6 if remote == 0 => ("dj.ai", "skip", json!({})),
         7 if remote == 0 => ("player", "jump", json!({"seconds":-15})),
         8 if remote == 0 => ("player", "jump", json!({"seconds":30})),
+        9 if remote == 0 => ("player", "network_changed", json!({})),
         _ => return,
     };
     tauri::async_runtime::spawn(async move {

@@ -5,6 +5,8 @@ use tokio::sync::mpsc::{Receiver, channel, error::TryRecvError};
 
 const MUSIC_START_SECONDS: usize = 5;
 const MUSIC_START_BLOCKS: usize = (MUSIC_START_SECONDS * RATE).div_ceil(4096);
+// Keep 30 seconds decoded for route changes without raising the five-second startup threshold.
+const MUSIC_BUFFER_BLOCKS: usize = (30 * RATE).div_ceil(4096);
 const BOOK_BLOCKS: usize = (300 * RATE).div_ceil(4096);
 
 type AudioBlock = (Vec<f32>, f64, usize);
@@ -208,7 +210,7 @@ impl Stream {
         // Five minutes of source audio at 4096 frames per block. Music uses rolling.rs.
         let label = remote.as_ref().and_then(|r| r.label.clone());
         let streaming = remote.is_some();
-        let (tx, mut rx) = channel(if streaming { MUSIC_START_BLOCKS * 2 } else { 8 });
+        let (tx, mut rx) = channel(if streaming { MUSIC_BUFFER_BLOCKS } else { 8 });
         let (ready, buffered) = tokio::sync::oneshot::channel();
         let mut ready = streaming.then_some(ready);
         let (advance, boundary) = std::sync::mpsc::channel();
@@ -396,7 +398,7 @@ mod tests {
     use super::*;
     #[test]
     fn underrun_waits_for_reserve_but_drains_a_short_tail() {
-        let (tx, mut rx) = channel(MUSIC_START_BLOCKS * 2);
+        let (tx, mut rx) = channel(MUSIC_BUFFER_BLOCKS);
         let mut filling = false;
         assert!(next_block(&mut rx, &mut filling).is_err());
         for end in 1..=MUSIC_START_BLOCKS {
@@ -412,6 +414,7 @@ mod tests {
     }
     #[test]
     fn music_start_covers_five_seconds_of_decoder_blocks() {
+        assert!((30 * RATE..30 * RATE + 4096).contains(&(MUSIC_BUFFER_BLOCKS * 4096)));
         assert!((5 * RATE..5 * RATE + 4096).contains(&(MUSIC_START_BLOCKS * 4096)));
     }
     #[test]

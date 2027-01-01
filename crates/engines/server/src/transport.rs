@@ -535,9 +535,18 @@ pub(super) async fn send_paired(
     peer: &super::Peer,
     packet: Value,
 ) -> Result<Value, ApiError> {
-    let alternate = fallback(&ctx.settings().get()["remote"]).filter(|a| *a != peer.address);
+    send_paired_preferred(ctx, peer, packet, &mut None).await
+}
+
+pub(super) async fn send_paired_preferred(
+    ctx: &Ctx,
+    peer: &super::Peer,
+    packet: Value,
+    preferred: &mut Option<SocketAddr>,
+) -> Result<Value, ApiError> {
     let cfg = ctx.settings().get();
     let remote = &cfg["remote"];
+    let alternate = fallback(remote).filter(|a| *a != peer.address);
     let endpoint = if remote["mode"] == "iroh" && super::away_method(&packet) {
         remote["iroh_id"].as_str()
     } else {
@@ -550,7 +559,15 @@ pub(super) async fn send_paired(
     {
         return iroh_link::send(id, packet).await;
     }
-    send_with_iroh(peer.address, &peer.certificate, alternate, packet, endpoint).await
+    send_preferred(
+        peer.address,
+        &peer.certificate,
+        alternate,
+        packet,
+        endpoint,
+        preferred,
+    )
+    .await
 }
 
 pub(super) async fn send_routed(
@@ -569,18 +586,34 @@ pub(super) async fn send_with_iroh(
     packet: Value,
     endpoint: Option<&str>,
 ) -> Result<Value, ApiError> {
+    send_preferred(addr, certificate, alternate, packet, endpoint, &mut None).await
+}
+
+async fn send_preferred(
+    addr: SocketAddr,
+    certificate: &str,
+    alternate: Option<SocketAddr>,
+    packet: Value,
+    endpoint: Option<&str>,
+    preferred: &mut Option<SocketAddr>,
+) -> Result<Value, ApiError> {
     timeout(ROUNDTRIP, async {
         // Choose a route before sending the signed packet, never after an ambiguous reply.
+        let (first, second) = match alternate {
+            Some(other) if *preferred == Some(other) => (other, Some(addr)),
+            _ => (addr, alternate),
+        };
+        *preferred = None;
         let direct = if alternate.is_some() || endpoint.is_some() {
-            timeout(Duration::from_secs(2), connect(addr, certificate))
+            timeout(Duration::from_secs(2), connect(first, certificate))
                 .await
                 .unwrap_or_else(|_| Err(expired()))
         } else {
             connect(addr, certificate).await
         };
-        let route = match (direct, alternate) {
-            (Err(e), Some(other)) if disconnected(&e) => connect(other, certificate).await,
-            (result, _) => result,
+        let (route, selected) = match (direct, second) {
+            (Err(e), Some(other)) if disconnected(&e) => (connect(other, certificate).await, other),
+            (result, _) => (result, first),
         };
         let mut tls = match route {
             Err(e) if disconnected(&e) && endpoint.is_some() => {
@@ -588,6 +621,7 @@ pub(super) async fn send_with_iroh(
             }
             other => other?,
         };
+        *preferred = alternate.filter(|a| *a == selected);
         transmit(&mut tls, &packet).await?;
         match receive::<Outcome>(&mut tls).await? {
             Outcome::Ok(value) => Ok(value),
@@ -672,6 +706,43 @@ mod tests {
         let missing = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let unavailable = missing.local_addr().unwrap();
         drop(missing);
+        let stream = json!({"method":"stream","params":{"offset":0}});
+        let mut preferred = None;
+        send_preferred(
+            unavailable,
+            &cert,
+            Some(addr),
+            stream.clone(),
+            None,
+            &mut preferred,
+        )
+        .await
+        .unwrap();
+        assert_eq!(preferred, Some(addr));
+        let slow = TcpListener::bind(unavailable).await.unwrap();
+        send_preferred(
+            unavailable,
+            &cert,
+            Some(addr),
+            stream.clone(),
+            None,
+            &mut preferred,
+        )
+        .await
+        .unwrap();
+        assert!(
+            timeout(Duration::from_millis(20), slow.accept())
+                .await
+                .is_err()
+        );
+        drop(slow);
+        preferred = Some(unavailable);
+        send_preferred(addr, &cert, Some(unavailable), stream, None, &mut preferred)
+            .await
+            .unwrap();
+        assert_eq!(preferred, None);
+        assert_eq!(core.calls.lock().unwrap().len(), 3);
+        core.calls.lock().unwrap().clear();
         let request = json!({"method":"sync","since":123});
         assert_eq!(
             send_routed(unavailable, &cert, Some(addr), request.clone())

@@ -158,6 +158,7 @@ pub(crate) struct Media {
     live: Option<(Endpoint, Connection)>,
     target: Option<(SocketAddr, String)>,
     retry: Option<std::time::Instant>,
+    pub(crate) alternate: Option<SocketAddr>,
 }
 impl Media {
     pub(crate) async fn read(
@@ -182,6 +183,8 @@ impl Media {
         {
             return Ok(None);
         }
+        // Recheck LAN TLS when the QUIC retry window ends, even on TCP-only networks.
+        self.alternate = None;
         if self
             .live
             .as_ref()
@@ -255,7 +258,13 @@ mod tests {
         assert!(core.calls.lock().unwrap().is_empty());
         assert_eq!(media.read(addr, &cert, &p).await.unwrap(), Some(v.clone()));
         let cid = media.live.as_ref().unwrap().1.stable_id();
+        media.alternate = Some(addr);
+        media.retry = Some(std::time::Instant::now());
+        assert!(media.read(addr, &cert, &p).await.unwrap().is_none());
+        assert_eq!(media.alternate, Some(addr));
+        media.retry = Some(std::time::Instant::now() - Duration::from_secs(61));
         assert_eq!(media.read(addr, &cert, &p).await.unwrap(), Some(v));
+        assert_eq!(media.alternate, None);
         assert_eq!(media.live.as_ref().unwrap().1.stable_id(), cid);
         task.abort();
     }

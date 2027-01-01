@@ -265,20 +265,18 @@ impl Reader {
     }
 
     async fn fetch(&mut self) -> io::Result<()> {
-        let Some(mut cancelled) = self.cancelled.take() else {
+        let Some(mut cancelled) = self.cancelled.clone() else {
             return self.range(false).await;
         };
         // The decoder runs on its own thread. During a Wi-Fi to VPN handoff
         // keep it alive at the exact byte offset, while allowing stop, seek
         // or a queue replacement to cancel even an in-flight range.
-        let result = tokio::select! {
+        tokio::select! {
             biased;
             _=cancelled.changed()=>return Err(io::Error::new(io::ErrorKind::ConnectionAborted,"Playback cancelled")),
             r=tokio::time::timeout(Duration::from_secs(75),self.range(true))=>r
                 .map_err(|_|io::Error::new(io::ErrorKind::TimedOut,"Playback connection interrupted"))?,
-        };
-        self.cancelled = Some(cancelled);
-        result
+        }
     }
 
     async fn range(&mut self, established: bool) -> io::Result<()> {

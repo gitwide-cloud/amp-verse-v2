@@ -1,9 +1,10 @@
-//! Shared compressed prefixes only. Decoder and all authorization requests stay in Reader.
+//! Shared compressed prefixes with bounded lookahead for the active decoder.
 use super::*;
 use std::io::Write;
 use std::time::Instant;
 
 const CAP: usize = 8 * 1024 * 1024;
+const RING: u64 = (CAP - CHUNK) as u64;
 const LOOKAHEAD: usize = 5;
 const WINDOW: usize = LOOKAHEAD + 1;
 const REFRESH: Duration = Duration::from_secs(40);
@@ -16,14 +17,48 @@ struct Prefix {
     length: u64,
     token: String,
     file: Option<std::fs::File>,
-    cached: usize,
+    cached: u64,
+    consumed: u64,
     verified: Option<Instant>,
 }
 
 impl Prefix {
+    // Keep the opening chunk for replay. Reuse the rest only after the decoder passes it.
+    fn physical(offset: u64) -> u64 {
+        if offset < CHUNK as u64 {
+            offset
+        } else {
+            CHUNK as u64 + (offset - CHUNK as u64) % RING
+        }
+    }
+
+    fn limit(&self) -> u64 {
+        (self.consumed + RING).max(CAP as u64).min(self.length)
+    }
+
+    fn progress(&mut self, reader: &Reader, wake: &tokio::sync::Notify) {
+        if reader.cancelled.is_some()
+            && reader.offset <= self.cached
+            && reader.offset >= self.consumed + CHUNK as u64
+        {
+            self.consumed = reader.offset;
+            if self.cached >= CAP as u64 && self.cached < self.limit() {
+                wake.notify_one();
+            }
+        }
+    }
+
     fn read_at(&self, offset: u64, count: usize) -> io::Result<Vec<u8>> {
         let mut file = self.file.as_ref().ok_or_else(invalid)?;
-        file.seek(SeekFrom::Start(offset))?;
+        if offset >= CHUNK as u64 && offset + RING < self.cached {
+            return Err(invalid());
+        }
+        let at = Self::physical(offset);
+        let mut count = count.min(CAP - at as usize);
+        if self.cached > CAP as u64 && offset < CHUNK as u64 {
+            count = count.min(CHUNK - offset as usize);
+        }
+        file.seek(SeekFrom::Start(at))?;
         let mut data = vec![0; count];
         file.read_exact(&mut data)?;
         Ok(data)
@@ -36,15 +71,21 @@ impl Prefix {
             self.file = Some(tempfile::tempfile_in(dir)?);
         }
         let file = self.file.as_mut().ok_or_else(invalid)?;
-        file.seek(SeekFrom::Start(self.cached as u64))?;
-        file.write_all(bytes)?;
-        self.cached += bytes.len();
+        let at = Self::physical(self.cached);
+        let split = bytes.len().min(CAP - at as usize);
+        file.seek(SeekFrom::Start(at))?;
+        file.write_all(&bytes[..split])?;
+        if split < bytes.len() {
+            file.seek(SeekFrom::Start(CHUNK as u64))?;
+            file.write_all(&bytes[split..])?;
+        }
+        self.cached += bytes.len() as u64;
         Ok(())
     }
 }
 
 #[derive(Default, Clone)]
-pub(crate) struct Cache(Arc<Mutex<Vec<Prefix>>>);
+pub(crate) struct Cache(Arc<Mutex<Vec<Prefix>>>, Arc<tokio::sync::Notify>);
 
 #[derive(Default)]
 pub(crate) struct Rolling {
@@ -160,12 +201,27 @@ impl Rolling {
         self.cancel();
         self.paused = paused;
         if playing && !self.cache.0.lock().unwrap().is_empty() {
-            let cache = self.cache.clone();
-            let route = ctx.clone();
-            self.task = Some(tokio::spawn(async move {
-                tokio::join!(cache.refresh(route.clone()), cache.warm(route, paused));
-            }));
+            self.start(ctx, false);
         }
+    }
+
+    pub(crate) fn network_changed(&mut self, ctx: &Ctx) {
+        if self.task.is_some() {
+            self.cancel();
+            self.start(ctx, true);
+        }
+    }
+
+    fn start(&mut self, ctx: &Ctx, probe_current: bool) {
+        let cache = self.cache.clone();
+        let route = ctx.clone();
+        let paused = self.paused;
+        self.task = Some(tokio::spawn(async move {
+            tokio::join!(
+                cache.refresh(route.clone(), probe_current),
+                cache.warm(route, paused)
+            );
+        }));
     }
 }
 
@@ -182,20 +238,22 @@ impl Cache {
     }
     pub(super) fn read(&self, r: &mut Reader) -> bool {
         let key = Self::key(r);
-        let entries = self.0.lock().unwrap();
-        let Some(e) = entries.iter().find(|e| e.key == key) else {
+        let mut entries = self.0.lock().unwrap();
+        let Some(e) = entries.iter_mut().find(|e| e.key == key) else {
             return false;
         };
         if !e.token.starts_with("opus-")
             || e.verified.is_none_or(|t| t.elapsed() > GRACE)
-            || r.offset >= e.cached as u64
+            || r.offset >= e.cached
             || r.variant
                 .as_ref()
                 .is_some_and(|v| v != &e.token || r.length != e.length)
         {
             return false;
         }
-        let Ok(data) = e.read_at(r.offset, r.window.min(e.cached - r.offset as usize)) else {
+        e.progress(r, &self.1);
+        let count = (e.cached - r.offset).min(r.window as u64) as usize;
+        let Ok(data) = e.read_at(r.offset, count) else {
             return false;
         };
         if r.offset == 0 {
@@ -219,11 +277,12 @@ impl Cache {
                 || e.length != r.length
                 || (e.cached > 0
                     && !e
-                        .read_at(0, e.cached.min(r.chunk.len()))
+                        .read_at(0, e.cached.min(r.chunk.len() as u64) as usize)
                         .is_ok_and(|prefix| r.chunk.starts_with(&prefix))))
         {
             e.file = None;
             e.cached = 0;
+            e.consumed = 0;
             e.token = token.clone();
             e.length = r.length;
         }
@@ -234,14 +293,16 @@ impl Cache {
         if r.offset == 0 {
             e.label.clone_from(&r.label);
         }
-        if r.offset <= e.cached as u64 {
-            let overlap = e.cached - r.offset as usize;
-            if let Some(tail) = r.chunk.get(overlap..) {
-                let count = tail.len().min(CAP - e.cached);
+        e.progress(r, &self.1);
+        if r.offset <= e.cached {
+            let overlap = e.cached - r.offset;
+            if let Some(tail) = r.chunk.get(overlap as usize..) {
+                let count = (tail.len() as u64).min(e.limit() - e.cached) as usize;
                 if count > 0 && e.append(&r.ctx, &tail[..count]).is_err() {
                     // A full or inaccessible working folder must not stop live playback.
                     e.file = None;
                     e.cached = 0;
+                    e.consumed = 0;
                 }
             }
         }
@@ -314,7 +375,19 @@ impl Cache {
         }
         Ok(true)
     }
-    async fn refresh(&self, ctx: Ctx) {
+    async fn refresh(&self, ctx: Ctx, probe_current: bool) {
+        if probe_current {
+            let current = self
+                .0
+                .lock()
+                .unwrap()
+                .first()
+                .filter(|e| e.verified.is_some() && e.token.starts_with("opus-"))
+                .map(|e| (e.key.clone(), e.length, e.token.clone()));
+            if let Some((key, length, token)) = current {
+                let _ = self.probe(ctx.clone(), key, length, token).await;
+            }
+        }
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let stale: Vec<_> = self
@@ -368,7 +441,7 @@ impl Cache {
                         continue;
                     };
                     if e.cached > 0 {
-                        r.offset = e.cached as u64;
+                        r.offset = e.cached;
                         r.length = e.length;
                         r.variant = Some(e.token.clone());
                     }
@@ -380,27 +453,32 @@ impl Cache {
                     }
                     r.offset = r.chunk.len() as u64;
                 }
-                if r.offset < r.length && r.offset < CAP as u64 {
+                if r.offset < r.length {
                     readers.push((key, r));
                 }
             }
             let deadline = Instant::now() + backoff;
             for (key, mut r) in readers {
-                while r.offset < r.length && r.offset < CAP as u64 {
+                while r.offset < r.length {
                     if !paused && retry && Instant::now() >= deadline {
                         break;
                     }
-                    if self
-                        .0
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .find(|e| e.key == key)
-                        .is_none_or(|e| e.cached as u64 != r.offset)
                     {
-                        break;
+                        let entries = self.0.lock().unwrap();
+                        let Some(e) = entries.iter().find(|e| e.key == key) else {
+                            break;
+                        };
+                        if e.cached < r.offset
+                            || e.cached >= e.limit()
+                            || r.variant.as_ref() != Some(&e.token)
+                            || r.length != e.length
+                        {
+                            break;
+                        }
+                        // A foreground fetch can extend the prefix while this worker primes other tracks.
+                        r.offset = e.cached;
+                        r.window = (e.limit() - e.cached).clamp(16384, CHUNK as u64) as usize;
                     }
-                    r.window = CHUNK;
                     if r.fetch().await.is_err() {
                         retry = true;
                         break;
@@ -418,7 +496,10 @@ impl Cache {
                 }
             } else {
                 backoff = Duration::from_secs(2);
-                tokio::time::sleep(Duration::from_secs(15)).await;
+                tokio::select! {
+                    _ = self.1.notified() => (),
+                    _ = tokio::time::sleep(Duration::from_secs(15)) => (),
+                }
             }
         }
     }
@@ -843,6 +924,69 @@ mod tests {
         assert!(r.fetch().await.is_err());
     }
     #[tokio::test]
+    async fn warmup_follows_foreground_progress_without_restarting() {
+        let core = Arc::new(FakeCore::default());
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let mut window = Rolling::default();
+        let ids = queue();
+        let cache = window.focus(&ids[0]);
+        let mut r = Reader::new(&ctx, &ids[0], cache.clone()).unwrap();
+        r.variant = Some("opus-fixture".into());
+        r.length = (4 * CHUNK) as u64;
+        r.chunk = vec![1; CHUNK];
+        cache.store(&r);
+        let reply = |offset| Outcome::Ok(json!({
+            "variant":"opus-fixture","offset":offset,"length":4 * CHUNK,
+            "data":STANDARD.encode(vec![2;CHUNK])
+        }));
+        answer(&core, reply(CHUNK));
+        window.sync(&ctx, &ids[..1], 0, false, &Status::Playing);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while cache.0.lock().unwrap()[0].cached < (2 * CHUNK) as u64 {
+                tokio::task::yield_now().await;
+            }
+            r.offset = (2 * CHUNK) as u64;
+            cache.store(&r);
+            answer(&core, reply(3 * CHUNK));
+            while cache.0.lock().unwrap()[0].cached < r.length {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn network_change_rechecks_cached_opus_without_refetching_audio() {
+        let core = Arc::new(FakeCore::default());
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+        let mut window = Rolling::default();
+        let ids = queue();
+        let cache = window.focus(&ids[0]);
+        answer(&core, ok(0));
+        let mut r = Reader::open(&ctx, &ids[0], cache.clone()).await.unwrap();
+        core.calls.lock().unwrap().clear();
+        answer(&core, ok(1024));
+        window.sync(&ctx, &ids[..1], 0, false, &Status::Playing);
+        window.network_changed(&ctx);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !core.calls.lock().unwrap().iter().any(|c| c.method == "stream_read") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(cache.read(&mut r));
+        assert!(core.calls.lock().unwrap().iter().filter(|c| c.method == "stream_read")
+            .all(|c| c.params["offset"] == 1024 && c.params["variant"] == "opus-fixture"));
+        window.sync(&ctx, &ids[..1], 0, false, &Status::Stopped);
+        window.network_changed(&ctx);
+        assert!(window.task.is_none());
+    }
+
+    #[tokio::test]
     async fn retained_compressed_data_never_exceeds_the_track_budget() {
         let core = Arc::new(FakeCore::default());
         let dir = tempfile::tempdir().unwrap();
@@ -861,8 +1005,34 @@ mod tests {
             cache.store(&r);
             r.offset += CHUNK as u64;
         }
+        let _lease = r.playback_lease();
+        r.offset = (2 * CHUNK) as u64;
+        r.fetch().await.unwrap();
+        answer(
+            &core,
+            Outcome::Ok(json!({
+                "variant":"opus-fixture","offset":CAP,"length":CAP * 2,
+                "data":STANDARD.encode(vec![3;CHUNK])
+            })),
+        );
+        window.sync(&ctx, &queue()[..1], 0, false, &Status::Playing);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while cache.0.lock().unwrap()[0].cached == CAP as u64 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        r.offset = CAP as u64;
+        assert!(cache.read(&mut r));
+        assert_eq!(r.chunk, vec![3; r.window]);
+        r.offset = CHUNK as u64;
+        assert!(!cache.read(&mut r));
+        r.offset = 0;
+        assert!(cache.read(&mut r));
+        assert_eq!(r.chunk, vec![1; FIRST]);
         let entries = cache.0.lock().unwrap();
-        assert_eq!(entries[0].cached, CAP);
+        assert_eq!(entries[0].cached, (CAP + CHUNK) as u64);
         let file = entries[0].file.as_ref().unwrap();
         assert_eq!(file.metadata().unwrap().len(), CAP as u64);
         assert_eq!(entries[0].read_at((FIRST - 1) as u64, 2).unwrap(), [1, 2]);

@@ -5,6 +5,8 @@ import android.content.*
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.*
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.wifi.WifiManager
 import android.os.*
 import android.support.v4.media.MediaMetadataCompat as Metadata
@@ -207,6 +209,14 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     override fun onBind(intent:Intent?):IBinder? = null
 
+    private var routes: ConnectivityManager? = null
+    private val routeCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            // Wake the cache even when the WebView is asleep. Never resume a paused player.
+            transport(9, 0, false)
+        }
+    }
+
     override fun onCreate(){
         super.onCreate()
         if (Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java)
@@ -219,6 +229,13 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         starting = false
         metadata()
         startForeground(ID,notification())
+        if (Build.VERSION.SDK_INT >= 24) {
+            routes = runCatching {
+                getSystemService(ConnectivityManager::class.java).also {
+                    it.registerDefaultNetworkCallback(routeCallback)
+                }
+            }.getOrNull()
+        }
         pending.remove("player.preparing")?.let { receive("player.preparing", it) }
         pending.toMap().also { pending.clear() }.forEach { (topic,data) -> receive(topic,data) }
     }
@@ -398,6 +415,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         interruption.cancel()
         releaseLocks()
         abandon()
+        routes?.unregisterNetworkCallback(routeCallback)
         unregisterReceiver(noisy)
         session.release()
         super.onDestroy()

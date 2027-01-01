@@ -869,6 +869,11 @@ impl Player {
             }
             return cache_folder(ctx, p);
         }
+        if name == "network_changed" && matches!(req.origin, Origin::LocalUi) {
+            self.mixer.lock().unwrap().rolling.network_changed(ctx);
+            self.decks.network_changed(ctx);
+            return Ok(Value::Null);
+        }
         if name == "memory" || name == "restore" {
             if !matches!(req.origin, Origin::LocalUi) {
                 return Err(ApiError::new(
@@ -1539,6 +1544,7 @@ impl Engine for Player {
                 "set_stream_quality",
                 "memory",
                 "restore",
+                "network_changed",
                 "advance_stream",
                 "download_chunk",
                 "dj_audio",

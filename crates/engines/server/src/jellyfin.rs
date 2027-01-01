@@ -315,7 +315,16 @@ impl Server {
             .await?
         {
             Some(reply) => Ok(reply),
-            None => self.send(ctx, "stream", params).await,
+            None => {
+                let packet = auth::sign(key, &peer.device, "stream", params, now());
+                transport::send_paired_preferred(
+                    ctx,
+                    peer,
+                    packet,
+                    &mut self.delivery.media.alternate,
+                )
+                .await
+            }
         }
     }
 
