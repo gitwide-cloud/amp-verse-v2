@@ -228,7 +228,7 @@ impl Transfers {
         if p["probe"] == true {
             let unchanged = match store(ctx, owner, false)? {
                 Some(db) => db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM current JOIN versions USING(hash) WHERE hash=?1 AND length(body)=?2)",
+                    "SELECT EXISTS(SELECT 1 FROM current JOIN versions USING(hash) WHERE hash=?1 AND length(body)=?2 UNION ALL SELECT 1 FROM current JOIN live_snapshot USING(hash) WHERE hash=?1 AND length(body)=?2)",
                     params![key, size as u64],
                     |r| r.get::<_, bool>(0),
                 ).map_err(|_| failed())?,

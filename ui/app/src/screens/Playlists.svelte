@@ -113,9 +113,9 @@
           const old = new Map(previous.map(l => [l.id, l]))
           added = new Set(result.filter(l => added.has(l.id) || JSON.stringify(old.get(l.id)) !== JSON.stringify(l)).map(l => l.id))
         }
-        libraryPreview.update(data => ({ ...data, lists: result }))
+        if (JSON.stringify(previous) !== JSON.stringify(result)) libraryPreview.update(data => ({ ...data, lists: result }))
       }
-      lists = result
+      if (JSON.stringify(lists) !== JSON.stringify(result)) lists = result
       status = 'ready'; listTries = 0
       if (selectedId && !visibleLists.some(l => l.id === selectedId)) { selectedId = null; editing = adding = false }
     } catch (e) {
@@ -548,7 +548,7 @@
       {#if available.has('library.set_visibility')}<button class="amp-btn" disabled={busy} onclick={openBulkVisibility}>Bulk visibility</button>{/if}
       <button class="amp-btn primary" onclick={() => { nameField = ''; if (stations) { smartEdit = null; smartOpen = true } else dialog = crates ? 'crate' : 'choose' }}>+ New</button>
     </div>
-    <PeopleLists {crates} oncopy={() => void loadLists()} localIds={visibleLists.map(l => l.id)} {query} canDj={available.has('dj.load') && available.has('dj.ai.start')}>
+    <PeopleLists {crates} {stations} oncopy={() => void loadLists()} localIds={visibleLists.map(l => l.id)} {query} canDj={available.has('dj.load') && available.has('dj.ai.start')}>
       {#snippet children(replaced)}
       {#if status === 'missing'}<p>Playlists are unavailable.</p>
       {:else if status === 'slow'}<p>Loading playlists…</p>

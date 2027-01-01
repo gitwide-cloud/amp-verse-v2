@@ -80,6 +80,7 @@
         const result = await call<Item[]>('icq', 'share_items', { from_profile: p.id, refresh: fresh, wait })
         if (current !== ticket) return
         const lists = result.filter(i => i.kind === 'playlist' || i.kind === 'crate')
+        if (JSON.stringify(items) === JSON.stringify(lists)) continue
         if (fresh) {
           const old = new Map(items.map(i => [i.id, i]))
           added = new Set(lists.filter(i => added.has(i.id) || old.get(i.id)?.name !== i.name || old.get(i.id)?.count !== i.count).map(i => i.id))

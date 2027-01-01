@@ -239,7 +239,9 @@ impl Server {
                     .collections
                     .playlist_transfers
                     .accept(ctx, &device, &p)?;
-                if ack["changed"].is_boolean() {
+                // Reconcile sharing ownership even when bytes are unchanged, e.g.
+                // after a profile link or an interrupted previous registration.
+                if ack["changed"].is_boolean() || ack["unchanged"] == true {
                     Self::register_snapshot(ctx, &device).await?;
                 }
                 Ok(ack)

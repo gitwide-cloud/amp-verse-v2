@@ -139,11 +139,10 @@ export function refreshProfiles(force = false): Promise<void> {
         if (!Array.isArray(next)) throw new Error('Invalid profile list.')
         const owner = (list?: Profile[]) => list?.find(p => p.me || p.this_device)?.id
         if (owner(rows) !== owner(next)) clearPreview()
-        const changed = rosterError || JSON.stringify(rows) !== JSON.stringify(next)
         rows = next
         mirrorMoods(next)
         rosterError = false
-        if (changed) roster.set({ rows })
+        roster.set({ rows })
       }
       checked = Date.now()
     } catch (e) {
