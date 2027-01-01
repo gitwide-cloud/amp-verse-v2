@@ -389,12 +389,11 @@ impl Server {
                 json!({"probe":true,"hash":hash,"size":raw.len()}),
             )
             .await
+            && reply["unchanged"] == true
         {
-            if reply["unchanged"] == true {
-                return Ok(
-                    json!({"bytes":raw.len(),"playlists":documents(raw)?.len(),"changed":false}),
-                );
-            }
+            return Ok(
+                json!({"bytes":raw.len(),"playlists":documents(raw)?.len(),"changed":false}),
+            );
         }
         for (i, part) in raw.chunks(CHUNK).enumerate() {
             let offset = i * CHUNK;
