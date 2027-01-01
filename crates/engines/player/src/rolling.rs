@@ -936,10 +936,12 @@ mod tests {
         r.length = (4 * CHUNK) as u64;
         r.chunk = vec![1; CHUNK];
         cache.store(&r);
-        let reply = |offset| Outcome::Ok(json!({
-            "variant":"opus-fixture","offset":offset,"length":4 * CHUNK,
-            "data":STANDARD.encode(vec![2;CHUNK])
-        }));
+        let reply = |offset| {
+            Outcome::Ok(json!({
+                "variant":"opus-fixture","offset":offset,"length":4 * CHUNK,
+                "data":STANDARD.encode(vec![2;CHUNK])
+            }))
+        };
         answer(&core, reply(CHUNK));
         window.sync(&ctx, &ids[..1], 0, false, &Status::Playing);
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -972,15 +974,27 @@ mod tests {
         window.sync(&ctx, &ids[..1], 0, false, &Status::Playing);
         window.network_changed(&ctx);
         tokio::time::timeout(Duration::from_secs(2), async {
-            while !core.calls.lock().unwrap().iter().any(|c| c.method == "stream_read") {
+            while !core
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.method == "stream_read")
+            {
                 tokio::task::yield_now().await;
             }
         })
         .await
         .unwrap();
         assert!(cache.read(&mut r));
-        assert!(core.calls.lock().unwrap().iter().filter(|c| c.method == "stream_read")
-            .all(|c| c.params["offset"] == 1024 && c.params["variant"] == "opus-fixture"));
+        assert!(
+            core.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c.method == "stream_read")
+                .all(|c| c.params["offset"] == 1024 && c.params["variant"] == "opus-fixture")
+        );
         window.sync(&ctx, &ids[..1], 0, false, &Status::Stopped);
         window.network_changed(&ctx);
         assert!(window.task.is_none());

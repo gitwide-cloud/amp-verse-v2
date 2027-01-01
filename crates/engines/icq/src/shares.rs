@@ -421,8 +421,8 @@ mod tests {
     #[test]
     fn station_tombstone_is_owner_scoped_and_survives_stale_snapshot() {
         let tmp = tempfile::tempdir().unwrap();
-        let ctx = std::sync::Arc::new(FakeCore::default())
-            .ctx("icq".parse().unwrap(), tmp.path().into());
+        let ctx =
+            std::sync::Arc::new(FakeCore::default()).ctx("icq".parse().unwrap(), tmp.path().into());
         for dev in ["host", "phone"] {
             let key = format!("{dev}:radio");
             let stale = json!({"device":dev,"snapshot":[
@@ -484,8 +484,8 @@ mod tests {
     #[test]
     fn unlisted_station_is_discoverable_without_sharing_its_contents() {
         let tmp = tempfile::tempdir().unwrap();
-        let ctx = std::sync::Arc::new(FakeCore::default())
-            .ctx("icq".parse().unwrap(), tmp.path().into());
+        let ctx =
+            std::sync::Arc::new(FakeCore::default()).ctx("icq".parse().unwrap(), tmp.path().into());
         let mut profiles = vec![
             json!({"id":"a","visibility":"public","items":[
                 {"kind":"playlist","id":"one","name":"Mix","smart":true,"visibility":"unlisted","count":7}
