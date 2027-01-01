@@ -75,3 +75,57 @@ test('a clip export never yields a whole recording from an older Lab', async () 
   deliver({ payload: { kind: 'reply', id: envelope.id, ok: { byte_offset: 0, bytes: [0, 1], total_bytes: 2 } } })
   await expect(next).rejects.toThrow('Lab did not confirm the clip range')
 })
+
+test('native playlist reads share in-flight and settled replies, invalidate only affected lists', async () => {
+  const calls = vi.mocked(invoke)
+  calls.mockClear()
+  const requests = () => calls.mock.calls.flatMap(([, args]) => {
+    const message = (args as { envelope?: Envelope })?.envelope
+    return message?.kind === 'request' ? [message] : []
+  })
+  const get = (id: string) => request('playlists', 'get', { id })
+  const finish = async (count: number, ok: unknown = { playlist: { kind: 'playlist' }, song_ids: ['test'] }) => {
+    await vi.waitFor(() => expect(requests()).toHaveLength(count))
+    deliver({ payload: { kind: 'reply', id: requests()[count - 1].id, ok } })
+  }
+  const a = get('regular-a')
+  const duplicate = get('regular-a')
+  await finish(1)
+  expect(await a).toMatchObject({ ok: { song_ids: ['test'] } })
+  expect(await duplicate).toMatchObject({ ok: { song_ids: ['test'] } })
+  await get('regular-a')
+  expect(requests()).toHaveLength(1)
+
+  const b = get('regular-b')
+  await finish(2)
+  await b
+  deliver({ payload: { kind: 'announcement', engine: 'playlists', topic: 'playlists.changed', seq: 2, data: { id: 'regular-a' } } })
+  await get('regular-b')
+  expect(requests()).toHaveLength(2)
+  const changed = get('regular-a')
+  await finish(3)
+  await changed
+
+  // A different profile or the scoped DJ path must never use the local hot cache.
+  const scoped = request('playlists', 'get', { id: 'regular-a', dj_scope: true })
+  await finish(4)
+  await scoped
+  const again = request('playlists', 'get', { id: 'regular-a', dj_scope: true })
+  await finish(5)
+  await again
+
+  // A changed catalog can affect song labels and smart playlist membership.
+  deliver({ payload: { kind: 'announcement', engine: 'library', topic: 'library.changed', seq: 3, data: {} } })
+  const updated = get('regular-b')
+  await finish(6)
+  await updated
+
+  // Failed requests are retryable, never permanently cached.
+  const failed = get('retry')
+  await vi.waitFor(() => expect(requests()).toHaveLength(7))
+  deliver({ payload: { kind: 'reply', id: requests()[6].id, error: { code: 'timeout', message: 'fixture' } } })
+  expect(await failed).toHaveProperty('error')
+  const retry = get('retry')
+  await finish(8)
+  await retry
+})

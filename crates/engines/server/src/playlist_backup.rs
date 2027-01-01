@@ -348,9 +348,18 @@ impl Server {
         let raw = serde_json::to_vec(&docs).map_err(|_| failed())?;
         documents(&raw)?;
         let hash = digest(&raw);
-        match self.send(ctx,"playlist_backup",json!({"probe":true,"hash":hash,"size":raw.len()})).await {
+        match self
+            .send(
+                ctx,
+                "playlist_backup",
+                json!({"probe":true,"hash":hash,"size":raw.len()}),
+            )
+            .await
+        {
             Ok(ack) if ack["unchanged"] == true => {
-                return Ok(json!({"bytes":raw.len(),"playlists":docs.as_array().map_or(0, Vec::len),"changed":false}));
+                return Ok(
+                    json!({"bytes":raw.len(),"playlists":docs.as_array().map_or(0, Vec::len),"changed":false}),
+                );
             }
             // An older host expects a chunk; retain interoperability.
             Err(e) if e.code == ErrorCode::BadParams || e.code == ErrorCode::NotImplemented => {}
@@ -528,7 +537,9 @@ impl Server {
                         }
                         row["hidden_for_profile"] = json!(total - visible.len());
                         row["total"] = json!(visible.len());
-                        row["snapshot_revision"] = json!(digest(&serde_json::to_vec(&json!([row,visible])).map_err(|_| failed())?));
+                        row["snapshot_revision"] = json!(digest(
+                            &serde_json::to_vec(&json!([row, visible])).map_err(|_| failed())?
+                        ));
                         row["song_ids"] = json!(
                             visible
                                 .into_iter()
@@ -541,7 +552,10 @@ impl Server {
                         row["options"] = json!(d.options);
                         row["crate"] = json!(d.group);
                         row["total"] = json!(songs.len());
-                        row["snapshot_revision"] = json!(digest(&serde_json::to_vec(&json!([row,local,songs])).map_err(|_| failed())?));
+                        row["snapshot_revision"] = json!(digest(
+                            &serde_json::to_vec(&json!([row, local, songs]))
+                                .map_err(|_| failed())?
+                        ));
                         row["local_ids"] =
                             json!(local.iter().skip(offset).take(limit).collect::<Vec<_>>());
                         row["song_ids"] = json!(
@@ -554,7 +568,9 @@ impl Server {
                     } else {
                         let songs = songs.into_iter().flatten().collect::<Vec<_>>();
                         row["total"] = json!(songs.len());
-                        row["snapshot_revision"] = json!(digest(&serde_json::to_vec(&json!([row,songs])).map_err(|_| failed())?));
+                        row["snapshot_revision"] = json!(digest(
+                            &serde_json::to_vec(&json!([row, songs])).map_err(|_| failed())?
+                        ));
                         row["song_ids"] = json!(
                             songs
                                 .into_iter()
@@ -633,12 +649,32 @@ mod tests {
             false
         );
         let probe = |key: &SigningKey, device: &str, raw: &[u8]| {
-            auth::sign(key, device, "playlist_backup",
-                json!({"probe":true,"hash":digest(raw),"size":raw.len()}), now())
+            auth::sign(
+                key,
+                device,
+                "playlist_backup",
+                json!({"probe":true,"hash":digest(raw),"size":raw.len()}),
+                now(),
+            )
         };
-        assert_eq!(host.incoming(&ctx, addr, &probe(&first, &a, &data)).await.unwrap()["unchanged"], true);
-        assert_eq!(host.incoming(&ctx, addr, &probe(&second, &b, &data)).await.unwrap()["unchanged"], false);
-        assert_eq!(host.incoming(&ctx, addr, &probe(&first, &a, b"[]")).await.unwrap()["unchanged"], false);
+        assert_eq!(
+            host.incoming(&ctx, addr, &probe(&first, &a, &data))
+                .await
+                .unwrap()["unchanged"],
+            true
+        );
+        assert_eq!(
+            host.incoming(&ctx, addr, &probe(&second, &b, &data))
+                .await
+                .unwrap()["unchanged"],
+            false
+        );
+        assert_eq!(
+            host.incoming(&ctx, addr, &probe(&first, &a, b"[]"))
+                .await
+                .unwrap()["unchanged"],
+            false
+        );
         let raw2 = serde_json::to_vec(&vec![doc("own", "private")]).unwrap();
         save(&ctx, &b, &raw2).unwrap();
         assert_eq!(current(&ctx, &b).unwrap().len(), 1);

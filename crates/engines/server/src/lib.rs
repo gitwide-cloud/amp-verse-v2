@@ -108,7 +108,16 @@ fn away_method(packet: &Value) -> bool {
         ) => true,
         Some("profile_call") => matches!(
             packet["params"]["method"].as_str(),
-            Some("profiles" | "share_items" | "requests" | "share_request" | "share_grant" | "share_decline" | "share_grants" | "share_revoke")
+            Some(
+                "profiles"
+                    | "share_items"
+                    | "requests"
+                    | "share_request"
+                    | "share_grant"
+                    | "share_decline"
+                    | "share_grants"
+                    | "share_revoke"
+            )
         ),
         _ => false,
     }
@@ -1367,7 +1376,18 @@ impl Server {
             if let Some(reply) = self.mirrored(ctx, m, &p) {
                 return Ok(json!({"reply":reply}));
             }
-            let read_only = matches!(p["method"].as_str(), Some("profiles" | "share_items" | "requests" | "share_grants" | "profile_visibility_overview" | "profile_capabilities" | "borders"));
+            let read_only = matches!(
+                p["method"].as_str(),
+                Some(
+                    "profiles"
+                        | "share_items"
+                        | "requests"
+                        | "share_grants"
+                        | "profile_visibility_overview"
+                        | "profile_capabilities"
+                        | "borders"
+                )
+            );
             let relink = matches!(
                 p["method"].as_str(),
                 Some("profile_link" | "profile_unlink" | "profile_create")

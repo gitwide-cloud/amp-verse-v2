@@ -462,7 +462,10 @@ impl LibraryEngine {
                 json!({"changed":changed.len()})
             } else if playlist.is_some() || playlists.is_some() {
                 let ids = playlists.unwrap_or_else(|| playlist.into_iter().collect());
-                if ids.is_empty() || ids.len() > 4096 || ids.iter().any(|id| id.trim().is_empty() || id.len() > 256) {
+                if ids.is_empty()
+                    || ids.len() > 4096
+                    || ids.iter().any(|id| id.trim().is_empty() || id.len() > 256)
+                {
                     return Err(bad());
                 }
                 let mut count = 0;

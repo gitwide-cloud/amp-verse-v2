@@ -50,7 +50,12 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
             .as_u64()
             .filter(|n| *n <= 100000)
             .ok_or_else(failed)?;
-        let stamp = (total, page["source"].clone(), page["revision"].clone(), page["snapshot_revision"].clone());
+        let stamp = (
+            total,
+            page["source"].clone(),
+            page["revision"].clone(),
+            page["snapshot_revision"].clone(),
+        );
         if page["device"] != device
             || page["id"] != id
             || previous.as_ref().is_some_and(|s| *s != stamp)

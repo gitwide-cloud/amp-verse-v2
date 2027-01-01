@@ -154,9 +154,13 @@ fn unchanged_tail(
     while offset < total {
         let page = read_page(offset)?;
         let count = page["song_ids"].as_array()?.len() as u64;
-        if page["snapshot_revision"] != revision || page["total"] != total
-            || page["device"] != first["device"] || page["id"] != first["id"]
-            || count == 0 || count > 200 || offset + count > total
+        if page["snapshot_revision"] != revision
+            || page["total"] != total
+            || page["device"] != first["device"]
+            || page["id"] != first["id"]
+            || count == 0
+            || count > 200
+            || offset + count > total
         {
             return None;
         }
@@ -272,7 +276,11 @@ impl Fetch {
                         .filter(|n| *n <= 100000)
                         .ok_or_else(failed)?;
                     let count = page["song_ids"].as_array().ok_or_else(failed)?.len() as u64;
-                    let next = (total, page["revision"].clone(), page["snapshot_revision"].clone());
+                    let next = (
+                        total,
+                        page["revision"].clone(),
+                        page["snapshot_revision"].clone(),
+                    );
                     if stamp.as_ref().is_some_and(|v| v != &next)
                         || page["device"] != device
                         || page["id"] != id
@@ -285,12 +293,17 @@ impl Fetch {
                     if offset == 0
                         && let Some(tail) = unchanged_tail(&page, |at| {
                             let p = json!({"device":device,"id":id,"from_profile":owner,"offset":at,"limit":200});
-                            read(&self.ctx.data_dir(), &self.scope, &query("device_playlists", &p)?)
+                            read(
+                                &self.ctx.data_dir(),
+                                &self.scope,
+                                &query("device_playlists", &p)?,
+                            )
                         })
                     {
                         for (at, cached) in tail {
                             let p = json!({"device":device,"id":id,"from_profile":owner,"offset":at,"limit":200});
-                            self.rows.insert(query("device_playlists", &p).ok_or_else(bad)?, cached);
+                            self.rows
+                                .insert(query("device_playlists", &p).ok_or_else(bad)?, cached);
                         }
                         break;
                     }
@@ -606,8 +619,12 @@ mod tests {
     #[test]
     fn unchanged_playlist_reuses_complete_pages_only() {
         let first = json!({"snapshot_revision":"a","total":3,"device":"pc","id":"mix","song_ids":["a","b"]});
-        let tail = json!({"snapshot_revision":"a","total":3,"device":"pc","id":"mix","song_ids":["c"]});
-        assert_eq!(unchanged_tail(&first, |at| (at == 2).then(|| tail.clone())), Some(vec![(2,tail.clone())]));
+        let tail =
+            json!({"snapshot_revision":"a","total":3,"device":"pc","id":"mix","song_ids":["c"]});
+        assert_eq!(
+            unchanged_tail(&first, |at| (at == 2).then(|| tail.clone())),
+            Some(vec![(2, tail.clone())])
+        );
         assert!(unchanged_tail(&first, |_| None).is_none());
         let mut changed = tail.clone();
         changed["snapshot_revision"] = json!("b");
