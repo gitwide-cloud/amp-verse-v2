@@ -36,7 +36,6 @@ async fn advance_stream(
     mixer: Arc<Mutex<Mixer>>,
     deadline: tokio::time::Instant,
 ) {
-    // The handler rechecks the song and index on every request, including retries.
     for delay in [0, 500, 1500] {
         if delay != 0 {
             tokio::time::sleep(Duration::from_millis(delay)).await;
@@ -62,10 +61,8 @@ async fn advance_stream(
         }
     }
     let mut m = mixer.lock().unwrap();
-    if m.advance_deadline == Some(deadline)
-        && params["index"] == m.index
-        && let Some((song, next)) = m.stream_boundary()
-        && params["song"] == song
+    if let Some((next, active)) = m.pending_advance(&params)
+        && active == deadline
     {
         m.reset();
         m.index = next;
@@ -245,6 +242,11 @@ impl Mixer {
             return Some(self.index + 1);
         }
         (self.settings.repeat == Repeat::All || self.smart).then_some(0)
+    }
+    fn pending_advance(&self, params: &Value) -> Option<(usize, tokio::time::Instant)> {
+        // Queue edits can shift the finished song. Resolve its successor at dispatch.
+        let (song, next) = self.stream_boundary()?;
+        (params["song"] == song).then_some((next, self.advance_deadline?))
     }
     fn stream_boundary(&self) -> Option<(&str, usize)> {
         if self.status != Status::Stopped {
@@ -441,6 +443,7 @@ impl Mixer {
     }
     fn changed(&mut self, ctx: &Ctx, queue: bool) {
         if self.status == Status::Stopped && self.stream_boundary().is_none() {
+            self.advance_deadline = None;
             self.rolling = paired::Rolling::default();
         } else {
             self.rolling.sync(
@@ -566,7 +569,7 @@ impl Player {
                     if m.advance_deadline.is_none()
                         && let Some((song, _)) = m.stream_boundary()
                     {
-                        let params = json!({"index":m.index,"song":song});
+                        let params = json!({"song":song});
                         // Android holds its foreground service for 65 seconds across a handoff.
                         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
                         m.advance_deadline = Some(deadline);
@@ -1236,18 +1239,8 @@ impl Player {
             }
             "advance_stream" if matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="player") =>
             {
-                let (index, deadline) = {
-                    let m = self.mixer.lock().unwrap();
-                    let Some((id, next)) = m.stream_boundary() else {
-                        return Ok(Value::Null);
-                    };
-                    if p["index"] != m.index || p["song"] != id {
-                        return Ok(Value::Null);
-                    }
-                    let Some(deadline) = m.advance_deadline else {
-                        return Ok(Value::Null);
-                    };
-                    (next, deadline)
+                let Some((index, deadline)) = self.mixer.lock().unwrap().pending_advance(&p) else {
+                    return Ok(Value::Null);
                 };
                 // A core request timeout only drops the reply, so bound the decoder open too.
                 return tokio::time::timeout_at(

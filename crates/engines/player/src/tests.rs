@@ -1042,7 +1042,7 @@ async fn stream_handoff_bounds_retries_and_respects_denial() {
     let dir = tempfile::tempdir().unwrap();
     let core = Arc::new(FakeCore::default());
     let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
-    let params = json!({"song":"server:two","index":1});
+    let params = json!({"song":"server:two"});
     for (code, expected, budget) in [
         (ErrorCode::Busy, 3, 60),
         (ErrorCode::Denied, 1, 60),
@@ -1053,7 +1053,9 @@ async fn stream_handoff_bounds_retries_and_respects_denial() {
             Outcome::Error(ApiError::new(code, "fixture")),
         );
         let deadline = tokio::time::Instant::now() + Duration::from_secs(budget);
-        let mixer = Arc::new(Mutex::new(Mixer {
+        let mut player = Player::default();
+        let mixer = player.mixer.clone();
+        *mixer.lock().unwrap() = Mixer {
             ids: vec!["one".into(), "server:two".into(), "server:three".into()],
             index: 1,
             current: Some(Clip {
@@ -1063,11 +1065,23 @@ async fn stream_handoff_bounds_retries_and_respects_denial() {
             frame: 16,
             advance_deadline: Some(deadline),
             ..Default::default()
-        }));
+        };
+        call(&mut player, &ctx, "move", json!({"from":0,"to":2})).await;
+        assert_eq!(
+            mixer.lock().unwrap().pending_advance(&params),
+            Some((1, deadline))
+        );
+        call(&mut player, &ctx, "move", json!({"from":2,"to":0})).await;
+        call(&mut player, &ctx, "remove", json!({"queue_index":0})).await;
+        assert_eq!(
+            mixer.lock().unwrap().pending_advance(&params),
+            Some((1, deadline))
+        );
         advance_stream(ctx.clone(), params.clone(), mixer.clone(), deadline).await;
         {
             let m = mixer.lock().unwrap();
-            assert_eq!(m.index, 2);
+            assert_eq!(m.index, 1);
+            assert_eq!(m.ids[m.index], "server:three");
             assert!(m.status == Status::Stopped);
             assert!(m.report().get("advancing_stream").is_none());
         }
