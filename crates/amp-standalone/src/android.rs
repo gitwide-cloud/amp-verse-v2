@@ -5,6 +5,7 @@ use jni::{
     objects::{JByteArray, JObject, JString, JValue},
 };
 use std::sync::{Arc, OnceLock};
+mod callback;
 
 #[macro_export]
 macro_rules! android_service {
@@ -43,25 +44,24 @@ static BOOK_SERVICE: OnceLock<(Arc<jni::JavaVM>, jni::objects::GlobalRef)> = Onc
 /// Private local service callback. No file paths or descriptors cross Binder.
 pub fn book_tree(path: &str, operation: &str) -> Option<String> {
     let (vm, service) = BOOK_SERVICE.get()?;
-    let mut env = vm.attach_current_thread().ok()?;
-    let path = env.new_string(path).ok()?;
-    let op = env.new_string(operation).ok()?;
-    let result = env
-        .call_method(
-            service.as_obj(),
-            "bookTree",
-            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-            &[JValue::Object(&path), JValue::Object(&op)],
-        )
-        .ok()?
-        .l()
-        .ok()?;
-    if result.is_null() {
-        return None;
-    }
-    let s = JString::from(result);
-    let data: String = env.get_string(&s).ok()?.into();
-    Some(data)
+    callback::callback(vm, |env| {
+        let path = env.new_string(path)?;
+        let op = env.new_string(operation)?;
+        let result = env
+            .call_method(
+                service.as_obj(),
+                "bookTree",
+                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&path), JValue::Object(&op)],
+            )?
+            .l()?;
+        if result.is_null() {
+            return Ok(None);
+        }
+        let s = JString::from(result);
+        let data: String = env.get_string(&s)?.into();
+        Ok(Some(data))
+    })
 }
 const LIMIT: usize = 512 * 1024;
 pub fn boot(
@@ -135,17 +135,7 @@ pub fn boot(
                 if bytes.len() > LIMIT {
                     return None;
                 }
-                let mut env = vm.attach_current_thread().ok()?;
-                let arg = env.byte_array_from_slice(&bytes).ok()?;
-                let result = env
-                    .call_method(&target, "forward", "([B)[B", &[JValue::Object(&arg)])
-                    .ok()?
-                    .l()
-                    .ok()?;
-                if result.is_null() {
-                    return None;
-                }
-                let data = env.convert_byte_array(JByteArray::from(result)).ok()?;
+                let data = callback::forward(&vm, &target, &bytes)?;
                 let Envelope::Reply(r) = serde_json::from_slice(&data).ok()? else {
                     return None;
                 };
