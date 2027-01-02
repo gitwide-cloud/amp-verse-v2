@@ -1038,6 +1038,46 @@ async fn shared_station_loops_without_writable_list_id() {
 }
 
 #[tokio::test]
+async fn pause_during_stream_handoff_cancels_retry_and_keeps_the_successor() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("player".parse().unwrap(), dir.path().into());
+    let mut player = Player::default();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let mixer = player.mixer.clone();
+    *mixer.lock().unwrap() = Mixer {
+        ids: vec!["one".into(), "server:two".into(), "server:three".into()],
+        current: Some(Clip {
+            samples: vec![0.1; 32],
+            lufs: None,
+        }),
+        frame: 16,
+        advance_deadline: Some(deadline),
+        ..Default::default()
+    };
+    let params = json!({"song":"one"});
+    assert_eq!(
+        mixer.lock().unwrap().pending_advance(&params),
+        Some((1, deadline))
+    );
+    call(&mut player, &ctx, "pause", json!({})).await;
+    advance_stream(ctx.clone(), params, mixer.clone(), deadline).await;
+    assert!(
+        core.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|r| r.method != "advance_stream")
+    );
+    let m = mixer.lock().unwrap();
+    assert!(m.status == Status::Paused);
+    assert_eq!(m.index, 1);
+    assert_eq!(m.frame, 0);
+    assert!(m.advance_deadline.is_none());
+    assert!(m.report().get("advancing_stream").is_none());
+}
+
+#[tokio::test]
 async fn stream_handoff_bounds_retries_and_respects_denial() {
     let dir = tempfile::tempdir().unwrap();
     let core = Arc::new(FakeCore::default());
