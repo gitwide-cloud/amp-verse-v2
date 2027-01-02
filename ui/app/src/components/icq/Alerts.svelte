@@ -9,16 +9,18 @@
  $effect(() => {
    if (!poll || !account) return
    let active = true
+   let latest = 0
    unread.requests = 0
    const key = 'amp.icq.pending.' + account
    let seen = new Set<string>()
    try { seen = new Set(JSON.parse(localStorage.getItem(key) ?? '[]')) } catch { /* Private storage is optional. */ }
    const refresh = async () => {
      if (document.hidden) return
+     const ticket = ++latest
      void refreshCounts()
      try {
        const rows = await call<{request:string}[]>('icq','requests',{status:'pending'})
-       if (!active) return
+       if (!active || ticket !== latest || !Array.isArray(rows)) return
        unread.requests = rows.length
        const fresh = rows.filter(r => !seen.has(r.request))
        seen = new Set(rows.map(r => r.request))
@@ -33,7 +35,8 @@
    void refresh()
    const timer = setInterval(refresh, 15000)
    document.addEventListener('visibilitychange',refresh)
-   return () => { active = false; unread.requests = 0; clearInterval(timer); document.removeEventListener('visibilitychange',refresh); clearCounts() }
+   window.addEventListener('online', refresh)
+   return () => { active = false; unread.requests = 0; clearInterval(timer); window.removeEventListener('online', refresh); document.removeEventListener('visibilitychange',refresh); clearCounts() }
  })
  const paths = ["M3 5h18v14H3zM3 6l9 7 9-7","M3 4h18v13H11l-5 4v-4H3zM7 9h10M7 13h6","M2 5h8l2 3h10v12H2zM12 10v7m-3-3 3 3 3-3"]
 </script>

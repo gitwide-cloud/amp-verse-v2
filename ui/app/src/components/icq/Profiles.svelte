@@ -9,7 +9,7 @@
   import { call } from '../../lib/engine'
 
   import { roster, refreshProfiles, queueProfile, type ProfileEdit, profilePanel, type Profile, type Visibility, type Rating, type Device } from '../../lib/profiles'
-  interface Request { request: string, from_profile: string, from_name?: string, kind: string, name: string }
+  interface Request { request: string, status?: string, from_profile: string, from_name?: string, kind: string, name: string }
 
   let { say }: { say?: (text: string) => void } = $props()
   let number = $state('')
@@ -17,6 +17,8 @@
   let phase: 'loading' | 'ready' | 'missing' = $state('loading')
   let profiles: Profile[] = $state([])
   let requests: Request[] = $state([])
+  let grants: Request[] = $state([])
+  let accessError = $state(false)
   let open: string | null = $state(null)
   let busy = $state(false)
   let note = $state('')
@@ -50,9 +52,18 @@
   async function loadRequests() {
     const version = ++requestVersion
     try {
-      const next = await call<Request[]>('icq', 'requests', { status: 'pending' })
-      if (version === requestVersion) requests = next
-    } catch { if (version === requestVersion) requests = [] }
+      const next = await call<Request[]>('icq', 'requests', { status: 'all' })
+      if (version !== requestVersion) return
+      // Older replies may omit status for pending requests.
+      requests = next.filter(r => !r.status || r.status === 'pending')
+      grants = next.filter(r => r.status === 'allowed')
+      accessError = false
+    } catch {
+      if (version !== requestVersion) return
+      requests = []
+      grants = []
+      accessError = true
+    }
   }
   onMount(() => {
     const stop = roster.subscribe(snapshot => {
@@ -63,6 +74,8 @@
       const current = profiles.find(p => p.me || p.this_device)
       if (!snapshot.rows || previous !== current?.id) {
         requests = []
+        grants = []
+        accessError = false
         requestVersion++
         open = null
         dialog = null
@@ -188,6 +201,12 @@
 <div class="split">
   <div class="col">
 {#if phase === 'ready'}
+  {#if accessError}
+    <div class="panel" role="status">
+      Couldn’t load access requests and approvals.
+      <button class="amp-btn small" disabled={busy} onclick={() => void loadRequests()}>Retry</button>
+    </div>
+  {/if}
   {#if requests.length}
     <section class="panel requests" aria-labelledby="share-req">
       <div class="rhead"><h2 id="share-req">Requests</h2><span class="count" aria-label="{requests.length} waiting">{requests.length}</span></div>
@@ -202,6 +221,17 @@
         {/each}
       </ul>
     </section>
+  {/if}
+
+  {#if grants.length}
+    <details class="panel">
+      <summary>Approved access ({grants.length})</summary>
+      <ul>
+        {#each grants as r (r.request)}
+          <li><b>{r.from_name ?? nameOf(r.from_profile)}</b> can access <b>{r.name}</b> ({r.kind})</li>
+        {/each}
+      </ul>
+    </details>
   {/if}
 
   <section class="panel" aria-labelledby="profiles-h">
