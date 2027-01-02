@@ -902,6 +902,154 @@ async fn cached_import_is_immediate_and_never_rereads_provider() {
         ["reading", "matching", "saving", "done"]
     );
 }
+const EXTRACTOR: &str = r#"from yt_dlp import YoutubeDL
+def handle(req):
+    if req["verb"] == "fetch":
+        with YoutubeDL({"outtmpl": req["out"], "format": "bestaudio"}) as client:
+            client.download([req["url"]])
+"#;
+
+#[tokio::test]
+async fn python_import_compiles_without_sidecar_and_downloads_locally() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::fs;
+    let server = tempfile::tempdir().unwrap();
+    let phone = tempfile::tempdir().unwrap();
+    let origin = context(server.path());
+    let device = context(phone.path());
+    let src = server.path().join("incoming");
+    fs::create_dir(&src).unwrap();
+    let mut manifest = json!({"name":"Tones","description":"private","hosts":["audio.invalid"],
+        "path_prefixes":["/songs/"],"run":["python","test.py"],"amp_runtime":"python"});
+    fs::write(src.join("provider.json"), manifest.to_string()).unwrap();
+    let script = include_str!("../../../../tools/fixtures/mobile-provider/test.py");
+    fs::write(src.join("test.py"), script).unwrap();
+    let mut host = Downloader::default();
+    let request = json!({"path":src});
+    let review = host
+        .run("inspect_source", request.clone(), &origin)
+        .await
+        .unwrap();
+    assert_eq!(review["mobile"], "Direct HTTPS audio links");
+    assert!(!server.path().join("fixture-pings").exists());
+    host.run("add_source", request.clone(), &origin)
+        .await
+        .unwrap();
+    let rules = host
+        .run("export_sources", json!({}), &origin)
+        .await
+        .unwrap();
+    assert_eq!(
+        rules,
+        json!({"source_schema":1,"sources":[{"name":"Tones","hosts":["audio.invalid"],
+        "path_prefixes":["/songs/"],"amp_runtime":"direct"}]})
+    );
+    let mut mobile = Downloader::default();
+    mobile.start(device.clone()).await.unwrap();
+    mobile
+        .run("sync_sources", rules.clone(), &device)
+        .await
+        .unwrap();
+    mobile.run("sync_sources", rules, &device).await.unwrap();
+    let url = "https://audio.invalid/songs/tone.wav";
+    let job = mobile
+        .run(
+            "download",
+            json!({"provider":"Tones","item":url,"destination":"downloads"}),
+            &device,
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let row = mobile.jobs().remove(0);
+            assert_ne!(row.phase, "Failed");
+            if row.phase == "Finished" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let chunk = mobile
+        .run(
+            "read_completed",
+            json!({"job":job["job"],"index":0,"offset":0}),
+            &device,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        STANDARD.decode(chunk["data"].as_str().unwrap()).unwrap(),
+        provider::direct::tone()
+    );
+    manifest["path_prefixes"] = json!(["/changed/"]);
+    fs::write(src.join("provider.json"), manifest.to_string()).unwrap();
+    host.run("inspect_source", request, &origin).await.unwrap();
+    host.run(
+        "add_source",
+        json!({"path":src,"conflict":"replace"}),
+        &origin,
+    )
+    .await
+    .unwrap();
+    let changed = host
+        .run("export_sources", json!({}), &origin)
+        .await
+        .unwrap();
+    mobile.run("sync_sources", changed, &device).await.unwrap();
+    assert!(
+        mobile
+            .run("detect", json!({"url":url}), &device)
+            .await
+            .unwrap()["provider"]
+            .is_null()
+    );
+    host.run("remove_source", json!({"name":"Tones"}), &origin)
+        .await
+        .unwrap();
+    let revoked = host
+        .run("export_sources", json!({}), &origin)
+        .await
+        .unwrap();
+    mobile.run("sync_sources", revoked, &device).await.unwrap();
+    assert_eq!(
+        mobile.run("providers", json!({}), &device).await.unwrap(),
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn unsupported_python_never_runs_or_leaks_during_conversion() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let dir = ctx.data_dir().join("providers/source");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("provider.json"),
+        json!({"name":"Tones","hosts":["audio.invalid"],
+        "run":["python","test.py"],"amp_runtime":"python"})
+        .to_string(),
+    )
+    .unwrap();
+    let mut dl = Downloader::default();
+    for script in [
+        "# import yt_dlp".to_owned(),
+        "import yt_dlp".to_owned(),
+        EXTRACTOR.replace("outtmpl", "cookiefile"),
+        EXTRACTOR.replace("req[\"url\"]", "'https://other.invalid/track'"),
+        format!("import subprocess\n{EXTRACTOR}"),
+        format!("exec('untrusted')\n{EXTRACTOR}"),
+        "from urllib.request import urlretrieve\nif req['verb']=='fetch': urlretrieve(req['url'], '/tmp/test')".to_owned(),
+    ] {
+        std::fs::write(dir.join("test.py"), script).unwrap();
+        assert_eq!(dl.run("export_sources", json!({}), &ctx).await.unwrap()["sources"],json!([]));
+        let rows = dl.run("providers",json!({"details":true}),&ctx).await.unwrap();
+        assert!(rows[0]["mobile"].as_str().unwrap().starts_with("Host only."));
+    }
+}
+
 #[tokio::test]
 async fn invalid_or_program_only_sources_do_not_hide_mobile_routes() {
     let root = tempfile::tempdir().unwrap();
@@ -916,7 +1064,7 @@ async fn invalid_or_program_only_sources_do_not_hide_mobile_routes() {
         let package =
             json!({"name":name,"hosts":hosts,"run":["python","./main.py"],"amp_runtime":"python"});
         std::fs::write(dir.join("provider.json"), package.to_string()).unwrap();
-        std::fs::write(dir.join("main.py"), "import yt_dlp").unwrap();
+        std::fs::write(dir.join("main.py"), EXTRACTOR).unwrap();
         if name == "unsafe" {
             std::fs::write(dir.join("mobile.json"), package.to_string()).unwrap();
         }
@@ -944,16 +1092,16 @@ async fn portable_provider_catalog_mirrors_only_explicit_rules_and_survives_rest
     let mut dl = Downloader::default();
     assert_eq!(
         dl.run("export_sources", json!({}), &origin).await.unwrap(),
-        json!({"sources":[]})
+        json!({"source_schema":1,"sources":[]})
     );
     let rules = json!({"name":"fixture","hosts":["media.example"],"path_prefixes":["/audio/"],"amp_runtime":"direct"});
-    std::fs::write(local.join("fixture.py"), "import yt_dlp").unwrap();
+    std::fs::write(local.join("fixture.py"), EXTRACTOR).unwrap();
     let legacy = dl.run("export_sources", json!({}), &origin).await.unwrap();
     assert_eq!(legacy["sources"][0]["amp_runtime"], "extractor");
     assert!(!legacy.to_string().contains("fixture.py"));
     std::fs::write(local.join("mobile.json"), rules.to_string()).unwrap();
     let export = dl.run("export_sources", json!({}), &origin).await.unwrap();
-    assert_eq!(export, json!({"sources":[rules]}));
+    assert_eq!(export, json!({"source_schema":1,"sources":[rules]}));
     let req = |origin| Request {
         id: 1,
         engine: "downloader".parse().unwrap(),
@@ -992,12 +1140,21 @@ async fn portable_provider_catalog_mirrors_only_explicit_rules_and_survives_rest
     );
     assert_eq!(
         dl.run("export_sources", json!({}), &ctx).await.unwrap(),
-        json!({"sources":[]})
+        json!({"source_schema":1,"sources":[]})
     );
     assert!(
         dl.run("sync_sources", json!({"sources":[package]}), &ctx)
             .await
             .is_err()
+    );
+    assert!(
+        dl.run(
+            "sync_sources",
+            json!({"source_schema":2,"sources":[]}),
+            &ctx
+        )
+        .await
+        .is_err()
     );
     assert!(
         dl.run("sync_sources", json!({"sources":[rules,rules]}), &ctx)

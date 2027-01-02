@@ -58,7 +58,7 @@
     } catch (e) { hitError = (e as Error).message }
   }
   let tab: Tab = $state(location.hash === '#/downloader/wanted' ? 'wanted' : 'link')
-  type Source = { name: string, audio_streams?: string[], synced?: boolean, removable?: boolean }
+  type Source = { name: string, audio_streams?: string[], synced?: boolean, removable?: boolean, mobile?: string }
   let sources: Source[] = $state([])
   const providers = $derived(sources.map(s => s.name))
   let provider = $state('')
@@ -191,8 +191,9 @@
     try {
       const reply = await call<{ source_count?: number }>('server', 'sync', { since: 0, refresh_sources: true })
       await load()
-      if (reply.source_count === 0) syncMessage = 'Your server has no mobile-compatible sources. Add a provider with mobile rules on the server.'
+      if (reply.source_count === 0) syncMessage = 'No compatible sources. On your server, update Downloader and check mobile support under Manage providers.'
       else if (!sources.some(s => s.synced)) syncMessage = 'No sources synced. Check that Downloader is enabled and up to date on both devices.'
+      else syncMessage = 'Sources refreshed. Downloads run on this phone.'
     } catch (e) {
       syncMessage = e instanceof EngineError && e.code === 'denied'
         ? 'Source sync was denied. Check for updates to AMP Verse and Downloader, then check music access in Remote.'
@@ -244,7 +245,7 @@
       sourceError = typeof e === 'string' ? e : 'Could not open the file picker. Try again.'
     } finally { picking = false }
   }
-  let review = $state<{ name: string, description: string, hosts: string[], runtime: string, files: number, size: number, conflict?: boolean, can_replace?: boolean } | null>(null)
+  let review = $state<{ name: string, description: string, hosts: string[], runtime: string, mobile?: string, files: number, size: number, conflict?: boolean, can_replace?: boolean } | null>(null)
   let conflict = $state<'replace' | 'rename' | null>(null)
   let newName = $state('')
   const duplicate = $derived(providers.some(p => p.toLowerCase() === newName.trim().toLowerCase())
@@ -326,7 +327,7 @@
     catch (e) { wanted = []; wantedNote = notYet(e) ? 'Picking a version you don\'t have yet arrives with the next Library update.' : (e as Error).message }
   }
   onMount(() => {
-    void load().then(() => { if (android && phase === 'ready' && !sources.length) void refreshSources() })
+    void load().then(() => { if (android && phase === 'ready') void refreshSources() })
     if (!manager) poll(); loadWanted(); void loadHits()
     const refreshHits = setInterval(loadHits, 30000)
     const stop = listen(['downloader.providers'], () => void load())
@@ -787,7 +788,7 @@
 <Dialog open={adding === 'menu' && !removing} title={manager ? "Manage providers" : "Manage sources"} onclose={() => (adding = null)} width={520}>
   {#each sources as s (s.name)}
     <div class="installed-source">
-      <strong>{s.name}</strong>
+      <div><strong>{s.name}</strong>{#if s.mobile}<div class="amp-help">Mobile · {s.mobile}</div>{/if}</div>
       {#if s.removable && !s.synced}
         <button class="amp-btn small" aria-label="Uninstall {s.name}" onclick={() => { sourceError = ''; removing = s.name }}>Uninstall…</button>
       {:else}
@@ -843,6 +844,7 @@
     {#if r.description}<p>{r.description}</p>{/if}
     <dl class="facts">
       <dt>Sites</dt><dd>{r.hosts.includes('*') ? 'Any link' : r.hosts.join(', ')}</dd>
+      {#if r.mobile}<dt>Mobile</dt><dd>{r.mobile}</dd>{/if}
       <dt>Runs as</dt>
       {#if r.runtime === 'direct'}
         <dd>Direct audio · Downloader handles the transfer</dd>

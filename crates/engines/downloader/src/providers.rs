@@ -47,7 +47,7 @@ impl Downloader {
             if m == "inspect_source" {
                 self.pending = None;
                 let trusted = self.providers.clone();
-                let snapshot = tokio::task::spawn_blocking(move || {
+                let mut snapshot = tokio::task::spawn_blocking(move || {
                     let mut snapshot = source::inspect(path)?;
                     snapshot.inspect_conflict(&managed, trusted.as_deref())?;
                     Ok::<_, &'static str>(snapshot)
@@ -55,6 +55,10 @@ impl Downloader {
                 .await
                 .map_err(|_| failed())?
                 .map_err(source::error)?;
+                self.mobile
+                    .review(&mut snapshot)
+                    .await
+                    .map_err(source::error)?;
                 let review = json!(snapshot.review);
                 if !cfg!(target_os = "android") || snapshot.review.runtime == "direct" {
                     self.pending = Some(snapshot);
@@ -110,7 +114,7 @@ impl Downloader {
         let mut registry = provider::Registry::sources(&managed, self.providers.as_deref())
             .map_err(|_| failed())?;
         if m == "export_sources" {
-            return source::export(&registry);
+            return self.mobile.export(&registry).await;
         }
         registry.include_mirror(ctx).map_err(|_| failed())?;
         if registry.all().is_empty() {
@@ -142,22 +146,21 @@ impl Downloader {
         }
         if m == "providers" {
             if p["details"] == true {
-                return Ok(json!(
-                    registry
-                        .all()
-                        .iter()
-                        .map(|v| {
-                            let removable = source::managed_root(&managed, v.name())
-                                .and_then(|root| root.canonicalize().map_err(|_| "Invalid source folder."))
-                                .is_ok_and(|root| root == v.dir);
-                            let mut row = json!({"name":v.name(),"audio_streams":v.streams(),"removable":removable});
-                            if v.dir.as_os_str().is_empty() {
-                                row["synced"] = json!(true);
-                            }
-                            row
-                        })
-                        .collect::<Vec<_>>()
-                ));
+                let mut rows = Vec::new();
+                for v in registry.all() {
+                    let removable = source::managed_root(&managed, v.name())
+                        .and_then(|root| root.canonicalize().map_err(|_| "Invalid source folder."))
+                        .is_ok_and(|root| root == v.dir);
+                    let mut row =
+                        json!({"name":v.name(),"audio_streams":v.streams(),"removable":removable});
+                    if v.dir.as_os_str().is_empty() {
+                        row["synced"] = json!(true);
+                    } else if v.manifest.amp_runtime.as_deref() == Some("python") {
+                        row["mobile"] = json!(self.mobile.description(v).await);
+                    }
+                    rows.push(row);
+                }
+                return Ok(Value::Array(rows));
             }
             return Ok(json!(
                 registry.all().iter().map(|p| p.name()).collect::<Vec<_>>()

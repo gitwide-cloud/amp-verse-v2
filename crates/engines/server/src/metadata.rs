@@ -367,6 +367,15 @@ fn portable(sources: &Value) -> bool {
         list.len() <= 128
             && list.iter().all(|item| {
                 matches!(item["amp_runtime"].as_str(), Some("direct" | "extractor"))
+                    && item["name"].is_string()
+                    && item["hosts"].as_array().is_some_and(|hosts| {
+                        !hosts.is_empty() && hosts.iter().all(Value::is_string)
+                    })
+                    && item.get("path_prefixes").is_none_or(|paths| {
+                        paths
+                            .as_array()
+                            .is_some_and(|paths| paths.iter().all(Value::is_string))
+                    })
                     && item.as_object().is_some_and(|map| {
                         map.keys().all(|key| {
                             matches!(
@@ -394,6 +403,10 @@ pub(super) async fn export_sources(ctx: &Ctx, first: bool, manual: bool) -> Opti
     else {
         return None;
     };
+    // Unversioned catalogs from older hosts use the same four-field rule format.
+    if data.get("source_schema").is_some_and(|v| v != 1) {
+        return None;
+    }
     let sources = data.get_mut("sources")?.take();
     portable(&sources).then_some(sources)
 }
@@ -423,7 +436,7 @@ impl Server {
                 .and_then(|body| serde_json::from_str::<Value>(&body).ok())
                 .filter(portable)
         };
-        json!({"scope":scope,"sources":cached.unwrap_or_else(||json!([]))})
+        json!({"source_schema":1,"scope":scope,"sources":cached.unwrap_or_else(||json!([]))})
     }
     pub(super) fn apply_sources(&mut self, ctx: &Ctx, sources: Value) {
         if !portable(&sources) {
@@ -447,7 +460,7 @@ impl Server {
                 ctx.ask(
                     "downloader",
                     "sync_sources",
-                    json!({"sources":sources,"scope":scope}),
+                    json!({"source_schema":1,"sources":sources,"scope":scope}),
                 )
                 .await
             } else {
@@ -507,8 +520,14 @@ impl Server {
             && first
             && self.catalog_sync.mirror.scope.is_some()
         {
-            if refresh && !portable(&sources) {
-                return Err(bad());
+            if result.get("source_schema").is_some_and(|v| v != 1) || !portable(&sources) {
+                if refresh {
+                    return Err(ApiError::new(
+                        ErrorCode::BadParams,
+                        "Unsupported source catalog. Update Downloader on both devices.",
+                    ));
+                }
+                return Ok(result);
             }
             self.apply_sources(ctx, sources);
             if refresh {
@@ -1126,9 +1145,14 @@ mod tests {
         assert!(fake.calls.lock().unwrap().is_empty());
         let page = sync_device(&ctx, params(), "phone").await.unwrap();
         assert_eq!(page["downloader_sources"], sources);
+        assert_eq!(page["source_schema"], 1);
         assert!(!page.to_string().contains("private"));
         reply(json!({"sources":[{"amp_runtime":"direct","run":["python"]}]}));
         assert!(export_sources(&ctx, true, true).await.is_none());
+        reply(json!({"source_schema":2,"sources":[]}));
+        assert!(export_sources(&ctx, true, true).await.is_none());
+        assert!(!portable(&json!([{"amp_runtime":"direct","name":"video",
+            "hosts":[{"secret":"private"}]}])));
         assert!(portable(
             &json!([{"amp_runtime":"extractor","name":"video","hosts":["video.example"]}])
         ));
@@ -1162,7 +1186,10 @@ mod tests {
             .map(|r| &r.params)
             .collect();
         assert_eq!(updates.len(), 2);
-        assert_eq!(updates[0], &json!({"sources":sources,"scope":"one"}));
+        assert_eq!(
+            updates[0],
+            &json!({"source_schema":1,"sources":sources,"scope":"one"})
+        );
         assert_eq!(updates[1]["sources"], json!([]));
     }
     #[test]
