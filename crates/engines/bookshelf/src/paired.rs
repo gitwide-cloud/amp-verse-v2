@@ -447,6 +447,39 @@ pub(super) fn share(db: &Connection, p: &V) -> R<V> {
     )
 }
 
+fn list_error(error: ApiError) -> ApiError {
+    let message = match error.code {
+        ErrorCode::NotInstalled => "The server's Bookshelf is turned off.",
+        ErrorCode::Denied if !error.message.contains("library.read") => {
+            "This device isn't allowed to read the server's books."
+        }
+        ErrorCode::Timeout => "The server didn't answer. Try again.",
+        ErrorCode::BadParams => "The server sent a book list this version can't read.",
+        _ => return error,
+    };
+    ApiError::new(error.code, message)
+}
+
+// A malformed continuation must not silently publish a partial shelf or
+// repeatedly request the same unscoped page. Legacy peers use offsets only.
+fn continuation(page: &V, offset: u64) -> R<Option<u64>> {
+    if !page["books"].is_array()
+        || (!page["more"].is_null() && !page["more"].is_boolean())
+        || (page["more"] == true
+            && (page["scope"].as_str().is_none_or(str::is_empty) || !page["next"].is_null()))
+    {
+        return Err(bad());
+    }
+    if page["next"].is_null() {
+        return Ok(None);
+    }
+    page["next"]
+        .as_u64()
+        .filter(|next| *next > offset && *next <= 100000)
+        .map(Some)
+        .ok_or_else(bad)
+}
+
 async fn remote(c: &Ctx, p: V) -> R<V> {
     match c.ask("server", "bookshelf", p).await {
         Outcome::Ok(v) => Ok(v),
@@ -660,21 +693,24 @@ impl Client {
             let page = match remote(c, query.clone()).await {
                 Err(e) if matches!(e.code, ErrorCode::Busy | ErrorCode::Timeout) => {
                     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                    remote(c, query).await?
+                    remote(c, query).await
                 }
-                result => result?,
-            };
+                result => result,
+            }
+            .map_err(list_error)?;
             if page.is_null() {
                 mirror::clear(&db)?;
                 return Ok(false);
             }
+            let next = continuation(&page, offset).map_err(list_error)?;
             let source = page["source"]
                 .as_str()
                 .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                .ok_or_else(bad)?;
-            pull.accept(&db, &page, source)?;
+                .ok_or_else(bad)
+                .map_err(list_error)?;
+            pull.accept(&db, &page, source).map_err(list_error)?;
             for mut book in page["books"].as_array().ok_or_else(bad)?.clone() {
-                let key = id(&book)?.to_owned();
+                let key = id(&book).map_err(list_error)?.to_owned();
                 let mut state = read_state(&db, source, &key)?;
                 // Never submit another owner's offline changes after a device is reassigned.
                 if state["owner"] != book["owner"]
@@ -683,7 +719,7 @@ impl Client {
                 {
                     book["offline"] = json!("none");
                     book.as_object_mut().ok_or_else(bad)?.remove("marks");
-                    mirror::Pull::stage(&db, &book)?;
+                    mirror::Pull::stage(&db, &book).map_err(list_error)?;
                     continue;
                 }
                 if !state.as_object().is_none_or(|o| o.is_empty())
@@ -730,12 +766,12 @@ impl Client {
                 }
                 book["offline"] = json!(state["offline"].as_str().unwrap_or("none"));
                 book["got"] = json!(state["got"].as_u64().unwrap_or_default());
-                mirror::Pull::stage(&db, &book)?;
+                mirror::Pull::stage(&db, &book).map_err(list_error)?;
             }
             if page["more"] == true {
                 continue;
             }
-            let Some(next) = page["next"].as_u64() else {
+            let Some(next) = next else {
                 pull.publish(&mut db, page["name"].as_str().unwrap_or("Server"))?;
                 for (peer, key, previous) in acknowledged {
                     db.execute("UPDATE shelf_peers SET state=json_remove(state,'$.pending') WHERE peer=? AND id=? AND state=?",
@@ -743,9 +779,6 @@ impl Client {
                 }
                 return Ok(true);
             };
-            if next <= offset || next > 100000 {
-                return Err(bad());
-            }
             offset = next;
         }
     }
@@ -1104,6 +1137,133 @@ mod tests {
         fn set(&self, _: &EngineId, _: V) -> R<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn invalid_continuations_cannot_loop_or_publish_incomplete_lists() {
+        for page in [
+            json!({"books":[],"more":true}),
+            json!({"books":[],"next":"10"}),
+            json!({"books":[],"next":10}),
+            json!({"books":[],"more":"false"}),
+            json!({"books":[],"more":true,"scope":"one","next":11}),
+            json!({"next":11}),
+        ] {
+            assert_eq!(
+                continuation(&page, 10).unwrap_err().code,
+                ErrorCode::BadParams
+            );
+        }
+        assert_eq!(
+            continuation(&json!({"books":[],"next":11}), 10).unwrap(),
+            Some(11)
+        );
+        assert_eq!(continuation(&json!({"books":[]}), 0).unwrap(), None);
+    }
+
+    #[test]
+    fn paired_list_diagnostics_preserve_error_codes_and_permission_hints() {
+        for (code, expected) in [
+            (ErrorCode::Denied, "isn't allowed"),
+            (ErrorCode::NotInstalled, "turned off"),
+            (ErrorCode::Timeout, "didn't answer"),
+            (ErrorCode::BadParams, "can't read"),
+        ] {
+            let error = list_error(ApiError::new(code, "Detail"));
+            assert_eq!(error.code, code);
+            assert!(error.message.contains(expected));
+        }
+        let permission = ApiError::new(ErrorCode::Denied, "Grant library.read");
+        assert_eq!(list_error(permission.clone()), permission);
+    }
+
+    #[tokio::test]
+    async fn server_list_returns_empty_then_one_paired_m4b() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Connection::open_in_memory().unwrap();
+        host.execute_batch("CREATE TABLE books(id TEXT PRIMARY KEY,data TEXT,tracks TEXT);")
+            .unwrap();
+        install(&host).unwrap();
+        let fake = Arc::new(Fixture {
+            db: Mutex::new(host),
+            offline: Default::default(),
+            first_page: false.into(),
+            offsets: Mutex::new(vec![]),
+            events: Mutex::new(vec![]),
+        });
+        let c = Ctx::new(
+            "bookshelf".parse().unwrap(),
+            tmp.path().join("desktop"),
+            fake.clone(),
+        );
+        let mut shelf = Bookshelf::default();
+        shelf.start(c.clone()).await.unwrap();
+        let request = || Request {
+            id: 1,
+            engine: "bookshelf".parse().unwrap(),
+            method: "server_list".into(),
+            params: json!({"offset":0,"limit":100,"exclude_local":true}),
+            origin: Origin::LocalUi,
+        };
+        let Outcome::Ok(loading) = shelf.handle(request(), &c).await else {
+            panic!("missing cold shelf")
+        };
+        assert_eq!(loading["syncing"], true);
+        assert!(
+            shelf
+                .paired
+                .sync
+                .join_next()
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+        );
+        let Outcome::Ok(empty) = shelf.handle(request(), &c).await else {
+            panic!("missing empty shelf")
+        };
+        assert_eq!(empty["name"], "Fixture");
+        assert_eq!(empty["books"], json!([]));
+
+        let path = tmp.path().join("Generated.m4b");
+        let audio = include_bytes!("../../lab/src/voice-fixture.mp4");
+        fs::write(&path, audio).unwrap();
+        let key = "1".repeat(64);
+        let data = json!({"book":{"id":key,"locked":false,"duration":1.0,"title":"Generated","kind":"audiobook"},"chapters":[]});
+        fake.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO books VALUES(?,?,?)",
+                rusqlite::params![
+                    key,
+                    data.to_string(),
+                    json!([{"path":path,"start":0,"bytes":audio.len()}]).to_string()
+                ],
+            )
+            .unwrap();
+        shelf
+            .paired
+            .sync(shelf.db.as_ref().unwrap(), &c, &json!({}))
+            .unwrap();
+        assert!(
+            shelf
+                .paired
+                .sync
+                .join_next()
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+        );
+        let Outcome::Ok(page) = shelf.handle(request(), &c).await else {
+            panic!("missing paired book")
+        };
+        assert_eq!(page["name"], "Fixture");
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["books"][0]["title"], "Generated");
+        assert!(!page.to_string().contains("Generated.m4b"));
+        shelf.stop().await;
     }
 
     #[test]
