@@ -44,12 +44,16 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
     let mut edit_revision = Value::Null;
     let mut title = Value::Null;
     let mut songs = Vec::new();
+    let mut slots = Vec::new();
     let mut offset = 0;
     // Shared stations are listed as playlists. Older servers identify them only on the page.
     let mut station = item["smart"] == true;
     let mut previous = None;
     loop {
         let mut query = json!({"device":device,"id":id,"from_profile":owner,"offset":offset,"limit":200,"mirrored":item["mirrored"]==true,"mirror_version":item["mirror_version"]});
+        if copy {
+            query["copy_slots"] = json!(true);
+        }
         if edit {
             query["profile_edit"] = json!({"action":req.method,"name":p["name"],"revision":p["revision"],"index":p["index"],"from":p["from"],"to":p["to"],"ids":p["ids"]});
         }
@@ -88,6 +92,7 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
             page["source"].clone(),
             page["revision"].clone(),
             page["kind"].clone(),
+            page.get("slot_keys").is_some(),
         );
         if page["device"] != device
             || page["id"] != id
@@ -101,7 +106,35 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
         if offset > total || rows.len() > 200 || (rows.is_empty() && offset < total) {
             return Err(failed());
         }
-        for row in rows {
+        let keys = page
+            .get("slot_keys")
+            .map(|v| {
+                v.as_array()
+                    .filter(|a| a.len() == rows.len())
+                    .ok_or_else(failed)
+            })
+            .transpose()?;
+        // A legacy server may flatten an entirely unmapped list to zero.
+        // Only an explicit slot projection can confirm that the list is empty.
+        if copy && total == 0 && keys.is_none() {
+            return Err(ApiError::new(
+                ErrorCode::Busy,
+                "The server could not confirm the contents of this list. No copy was saved.",
+            ));
+        }
+        for (index, row) in rows.iter().enumerate() {
+            if copy {
+                let position = slots.len();
+                let key = match keys {
+                    Some(keys) => keys[index]
+                        .as_str()
+                        .filter(|k| k.len() == 64 && k.bytes().all(|c| c.is_ascii_hexdigit()))
+                        .ok_or_else(failed)?
+                        .to_owned(),
+                    None => data::song_registry::legacy_id(&format!("{device}:{id}:{position}")),
+                };
+                slots.push(json!({"key":format!("icq:{key}"),"label":format!("Unavailable track {}", position+1),"seconds":-1,"id":null}));
+            }
             if row.is_null() {
                 if edit {
                     songs.push(String::new());
@@ -116,6 +149,9 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
                 Some(source) => format!("server:{source}:{song}"),
                 None => song.to_owned(),
             });
+            if copy {
+                slots.last_mut().ok_or_else(failed)?["id"] = json!(songs.last());
+            }
         }
         if offset == total {
             break;
@@ -124,7 +160,7 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
     if edit {
         return Ok(json!({"revision":edit_revision,"name":title,"song_ids":songs}));
     }
-    if songs.is_empty() {
+    if songs.is_empty() && !copy && req.method != "get" {
         return Err(ApiError::new(
             ErrorCode::NotFound,
             "No songs from this list are available on the server yet.",
@@ -143,7 +179,7 @@ pub(super) async fn use_shared(ctx: &Ctx, req: &Request) -> Result<Value> {
             ctx,
             name(parse(item["name"].clone())?)?,
             item["kind"] == "crate",
-            songs,
+            slots,
         );
     }
     ask(

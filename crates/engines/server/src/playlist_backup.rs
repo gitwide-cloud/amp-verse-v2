@@ -638,11 +638,33 @@ impl Server {
                         }
                         row["edit_revision"] = json!(mirror::revision(&d)?);
                     }
-                    if !restricted && p["from_profile"].is_string() {
+                    if !restricted && p["from_profile"].is_string() && p["copy_slots"] != true {
                         row["revision"] =
                             json!(digest(&serde_json::to_vec(&songs).map_err(|_| failed())?));
                     }
-                    if restricted {
+                    // Opt in only for ICQ copies. Legacy browse pages and M3U exports
+                    // still count playable IDs. Unknown tracks cannot pass a rating
+                    // check, so restricted viewers only receive the filtered projection.
+                    let copying =
+                        p["copy_slots"] == true && p["from_profile"].is_string() && !editing;
+                    if copying && !restricted {
+                        row["revision"] = json!(digest(
+                            &serde_json::to_vec(&(local, &songs)).map_err(|_| failed())?
+                        ));
+                        row["total"] = json!(songs.len());
+                        row["song_ids"] =
+                            json!(songs.iter().skip(offset).take(limit).collect::<Vec<_>>());
+                        row["slot_keys"] = json!(
+                            local
+                                .iter()
+                                .skip(offset)
+                                .take(limit)
+                                .map(|track| digest(
+                                    format!("{owner}\0{}\0{track}", d.id).as_bytes()
+                                ))
+                                .collect::<Vec<_>>()
+                        );
+                    } else if restricted {
                         let mut visible = Vec::new();
                         let total = songs.len();
                         let mapped: Vec<_> = songs.into_iter().flatten().collect();
@@ -662,6 +684,9 @@ impl Server {
                         if p["from_profile"].is_string() {
                             row["revision"] =
                                 json!(digest(&serde_json::to_vec(&visible).map_err(|_| failed())?));
+                        }
+                        if copying && total == 0 {
+                            row["slot_keys"] = json!([]);
                         }
                         row["hidden_for_profile"] = json!(total - visible.len());
                         row["total"] = json!(visible.len());
@@ -852,6 +877,25 @@ mod tests {
         save(&ctx, &b, &raw2).unwrap();
         assert_eq!(current(&ctx, &b).unwrap().len(), 1);
         assert_eq!(current(&ctx, &a).unwrap().len(), 3);
+        fake.replies.lock().unwrap().insert(
+            "icq.profile_dispatch".into(),
+            Outcome::Ok(
+                json!({"profile":"two","owner":"one","mode":"public","limits":{"admin":true}}),
+            ),
+        );
+        let mut copy =
+            json!({"device":a,"from_profile":"one","id":"p","copy_slots":true,"limit":1});
+        let first = host.device_playlists(&ctx, Some(&b), &copy).await.unwrap();
+        assert_eq!(first["total"], 2);
+        assert_eq!(first["song_ids"], json!([null]));
+        assert!(first.get("local_ids").is_none());
+        assert!(hex(first["slot_keys"][0].as_str().unwrap()));
+        copy["offset"] = json!(1);
+        let next = host.device_playlists(&ctx, Some(&b), &copy).await.unwrap();
+        assert_eq!(next["revision"], first["revision"]);
+        assert_eq!(next["slot_keys"], first["slot_keys"]);
+        copy["id"] = json!("secret");
+        assert!(host.device_playlists(&ctx, Some(&b), &copy).await.is_err());
         // Managing another profile permits browsing but never profile edits.
         let mut edit =
             json!({"device":a,"from_profile":"one","id":"secret","profile_edit":{"action":"get"}});

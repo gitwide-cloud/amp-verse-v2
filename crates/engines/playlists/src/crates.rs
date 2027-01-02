@@ -341,7 +341,9 @@ pub(super) async fn dispatch(
                     details["generated_at"] = json!(c.snapshot.as_ref().map(|s| s.generated_at));
                     details["generation_pending"] = json!(c.pending);
                 }
-                if audience.is_none() && id.starts_with("crate:source-") {
+                if audience.is_none()
+                    && (id.starts_with("crate:source-") || id.starts_with("crate:copy-"))
+                {
                     let settings = ctx.settings().get();
                     if let Some(rows) = settings["source_lists"][&id]["rows"].as_array() {
                         details["wanted"]=json!(rows.iter().enumerate().filter(|(_,r)|r["id"].is_null()).map(|(i,r)|json!({"position":i,"label":r["label"],"seconds":r["seconds"]})).collect::<Vec<_>>());
@@ -495,10 +497,16 @@ pub(super) fn copy_shared(
     ctx: &Ctx,
     name: String,
     group: bool,
-    songs: Vec<String>,
+    slots: Vec<Value>,
 ) -> Result<Value> {
     let id = format!("crate:copy-{}", coordination::token());
-    let total = songs.len();
+    let entries: Vec<_> = slots
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .map(|id| Entry::Song { id: id.into() })
+        .collect();
+    let total = entries.len();
+    let missing = slots.len() - total;
     let mut cfg = ctx.settings().get();
     let summary = Summary {
         id: id.clone(),
@@ -507,9 +515,14 @@ pub(super) fn copy_shared(
         smart: false,
         folder: String::new(),
     };
-    let entries = songs.into_iter().map(|id| Entry::Song { id }).collect();
+    if missing > 0 {
+        cfg["source_lists"][&id] = json!({"title":summary.name,"rows":slots});
+    }
     cfg["crates"][&id] = json!({"summary":summary,"info":CrateInfo{entries,played:Default::default(),play_limit:1,auto_reset:AutoReset::Off,last_reset:None,total,remaining:total}});
     ctx.settings().set(cfg)?;
     ctx.announce("playlists.changed", Changed { id });
-    Ok(json!(summary))
+    let mut result = json!(summary);
+    result["available"] = json!(total);
+    result["missing"] = json!(missing);
+    Ok(result)
 }
