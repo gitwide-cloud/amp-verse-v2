@@ -1011,12 +1011,7 @@ class UpdatesPlugin(private val activity: Activity) : Plugin(activity) {
             val apk = File(activity.filesDir, if (id.isEmpty()) "amp-updates/pending.apk" else "amp-updates/$id/pending.apk")
             require(apk.isFile && apk.canonicalPath == File(invoke.getArgs().getString("path")).canonicalPath)
             val intent = verifiedInstaller(apk, id)
-            if (id.isEmpty()) {
-                activity.startActivity(intent)
-                invoke.resolve()
-            } else {
-                startActivityForResult(invoke, intent.putExtra(Intent.EXTRA_RETURN_RESULT, true), "addonResult")
-            }
+            startActivityForResult(invoke, intent.putExtra(Intent.EXTRA_RETURN_RESULT, true), "addonResult")
         } catch (_: Exception) {
             invoke.reject("Cannot open Android update.")
         }

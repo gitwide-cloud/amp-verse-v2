@@ -222,7 +222,7 @@ impl Engine for Mobile {
             })
             .chain(app_updates::methods())
             .collect(),
-            topics: vec!["addons.changed".into()],
+            topics: vec!["addons.changed".into(), "addons.progress".into()],
             topic_permissions: Default::default(),
             depends_on: vec!["updater".parse().unwrap()],
         }
@@ -280,15 +280,11 @@ pub async fn register(app: &AppHandle, core: &Core) -> std::io::Result<()> {
             cfg!(feature = "lite"),
             move |installer| {
                 let path = installer.stage_android(&updates)?;
-                native
-                    .run_mobile_plugin::<Value>("install", json!({"path":path}))
-                    .map(|_| ())
-                    .map_err(|_| {
-                        ApiError::new(
-                            ErrorCode::Failed,
-                            "Android could not open the verified update.",
-                        )
-                    })
+                match native.run_mobile_plugin::<bool>("install", json!({"path":path})) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(ApiError::new(ErrorCode::Failed, "Update cancelled. Retry when ready.")),
+                    Err(_) => Err(ApiError::new(ErrorCode::Failed, "Android could not open the verified update. Check install permissions and retry.")),
+                }
             },
         )
     })
