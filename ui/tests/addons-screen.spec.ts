@@ -34,16 +34,18 @@ test('Updates keeps the action in place through slow, interrupted and resumed tr
   const action = region.getByRole('button', { name: 'Download and install' })
   const meter = region.getByRole('progressbar')
   await expect(action).toBeVisible()
-  // Playwright can center the target on a pointer retry. Settle fonts and scroll
-  // before measuring so both exact viewport rectangles use the same origin.
-  await action.evaluate(async button => {
-    await document.fonts.ready
-    button.scrollIntoView({ block: 'center', behavior: 'instant' })
-  })
-  const box = await action.boundingBox()
+  // Browser scroll restoration and auto-centering can change viewport coordinates.
+  // Compare the exact document position and dimensions of the replacement.
+  const bounds = (element: Element) => {
+    const { x, y, width, height } = element.getBoundingClientRect()
+    return { x: x + window.scrollX, y: y + window.scrollY, width, height }
+  }
+  await action.scrollIntoViewIfNeeded()
+  await page.evaluate(async () => { await document.fonts.ready })
+  const box = await action.evaluate(bounds)
   await action.dblclick()
   await expect(meter).toHaveAttribute('aria-valuenow', '0')
-  expect(await meter.boundingBox()).toEqual(box)
+  expect(await meter.evaluate(bounds)).toEqual(box)
   expect(installs).toBe(1)
   await expect(region.getByRole('button', { name: 'Check again' })).toBeDisabled()
   emit!({ stage: 'download', received: 372, total: 1000 })

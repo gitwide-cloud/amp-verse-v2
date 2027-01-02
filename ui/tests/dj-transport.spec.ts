@@ -1,5 +1,58 @@
 import { expect, test } from '@playwright/test'
 
+test('a restarted DJ service replaces the frozen playing deck without auto-play', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 830 })
+  const empty = { song: null, playing: false, seconds: 0, duration: 0, rate: 1, eq: [0, 0, 0], fader: 1, level: 0, stem_gains: [] }
+  const idle = { a: empty, b: empty, side: [], loops: [0, 0], manual: false, crossfader: 0 }
+  const live = { ...idle, a: { ...empty, song: 'one', playing: true, seconds: 93, duration: 180, bpm: 120 } }
+  let running = true
+  let restarted = false
+  let service!: (id: string, state: string) => void
+  let delayedReply: (() => void) | undefined
+  const commands: string[] = []
+  await page.routeWebSocket(/\/api$/, ws => {
+    let seq = 0
+    service = (id, state) => ws.send(JSON.stringify({
+      kind: 'announcement', engine: 'core', topic: 'core.engines', data: { id, state }, seq: ++seq,
+    }))
+    ws.onMessage(message => {
+      const r = JSON.parse(String(message))
+      if (r.kind !== 'request') return
+      const key = r.engine + '.' + r.method
+      const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
+      if (['dj.play', 'dj.ai.start', 'dj.pause', 'dj.set_crossfader'].includes(key)) commands.push(key)
+      if (key === 'dj.state' && !running) {
+        delayedReply = () => reply(live)
+        return
+      }
+      reply(key === 'core.modules' ? [{ id: 'dj', edition: 'full', kind: 'addon', state: running ? 'running' : 'stopped', engines: ['dj', 'dj.ai'] }]
+        : key === 'dj.state' ? (restarted ? idle : live)
+        : key === 'dj.ai.plan' ? { running: !restarted, current: restarted ? null : 'one', next: [] }
+        : key === 'library.song' ? { id: 'one', title: 'Test track', tags: {}, cues: [], preparation: { cue_in: 0 } } : [])
+    })
+  })
+  await page.goto('http://127.0.0.1:18790/#/dj')
+  const pause = page.getByRole('button', { name: 'Pause deck A' })
+  await expect(pause).toBeVisible()
+  await expect(page.locator('[data-deck="a"] .left')).toHaveText('−1:27')
+  running = false
+  service('dj.ai', 'stopped')
+  service('dj', 'stopped')
+  await expect(page.getByText(/The DJ service stopped/)).toBeVisible()
+  await expect(pause).toHaveCount(0)
+  await page.getByRole('button', { name: 'Try again', exact: true }).click()
+  await expect.poll(() => !!delayedReply).toBe(true)
+  restarted = running = true
+  service('dj', 'running')
+  service('dj.ai', 'running')
+  // The replacement is idle. It does not send dj.decks or dj.ai.plan announcements.
+  await expect(page.locator('[data-deck="a"] .where')).toHaveText('EMPTY')
+  delayedReply!()
+  await expect(page.getByRole('button', { name: 'Play deck A' })).toBeDisabled()
+  await expect(pause).toHaveCount(0)
+  expect(commands).toEqual([])
+})
+
 test('DJ decks keep transport, reference tempo and planned timing separate', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 830 })
   const deck = { playing: false, reconnecting: false, buffering: false, seconds: 0, duration: 180, rate: 1, eq: [0, 0, 0], fader: 1, level: 0, stem_gains: [1, 1] }
