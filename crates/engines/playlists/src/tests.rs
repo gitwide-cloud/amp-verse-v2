@@ -1012,6 +1012,44 @@ async fn people_playlist_play_and_copy_recheck_access_and_do_not_touch_owner() {
         call(&ctx, "get", json!({"id":copy["id"]})).await["song_ids"],
         expected
     );
+    for (rows, available, gaps) in [
+        (
+            json!([null, "one", null, "one", null]),
+            json!(["server:abc:one", "server:abc:one"]),
+            vec![0, 2, 4],
+        ),
+        (json!([null, null]), json!([]), vec![0, 1]),
+        (json!([]), json!([]), vec![]),
+    ] {
+        let total = rows.as_array().unwrap().len();
+        let keys = vec!["a".repeat(64); total];
+        fake.replies.lock().unwrap().insert("server.device_playlists".into(),
+            Outcome::Ok(json!({"device":"sender","id":"mix","source":"abc","song_ids":rows,"total":total,"slot_keys":keys})));
+        let saved = dispatch(Playlists::default(), req("copy"), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(saved["missing"], json!(gaps.len()));
+        let detail = call(&ctx, "get", json!({"id":saved["id"]})).await;
+        assert_eq!(detail["song_ids"], available);
+        for (i, gap) in gaps.iter().enumerate() {
+            assert_eq!(detail["wanted"][i]["position"], *gap);
+        }
+        if total == 5 {
+            assert_eq!(source::wanted(&ctx).unwrap().as_array().unwrap().len(), 1);
+            call(&ctx, "remove", json!({"id":saved["id"],"positions":[0]})).await;
+            let updated = call(&ctx, "get", json!({"id":saved["id"]})).await;
+            assert_eq!(updated["wanted"][1]["position"], 1);
+            assert_eq!(updated["wanted"][2]["position"], 3);
+            assert_eq!(updated["song_ids"], json!(["server:abc:one"]));
+        }
+        if total > 0 && available == json!([]) {
+            assert!(
+                dispatch(Playlists::default(), req("play"), &ctx)
+                    .await
+                    .is_err()
+            );
+        }
+    }
     for inaccessible in [
         json!([]),
         json!([{"id":"sender:mix","kind":"playlist","name":"Mix","requested":true}]),

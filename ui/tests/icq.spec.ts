@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 
-async function fixture(page: Page, child = false, history = 1) {
+async function fixture(page: Page, child = false, history = 1, unavailable = false) {
   const calls: Record<string, unknown>[] = []
   const me = { id: 'a', name: 'Alex', admin: !child, child }
   const profiles = [{ id: 'b', name: 'Jade', child: false }, { id: 'c', name: 'Sam', child: true, mine: !child }]
@@ -25,13 +25,14 @@ async function fixture(page: Page, child = false, history = 1) {
       if (r.engine === 'library' && r.method === 'songs_by_ids') return reply({ songs: [{id:'a', title:'Song'}] })
       if (r.engine === 'playlists' && r.method === 'copy') {
         calls.push({op:'copy', input:r.params})
-        return reply({id:'new'})
+        return reply(unavailable ? {id:'new',available:0,missing:2} : {id:'new'})
       }
       if (r.engine !== 'server' || r.method !== 'icq') return reply([])
       calls.push(r.params)
       const { op, input } = r.params
       if (op === 'enable') enabled = input.enabled
       if (op === 'directory' || op === 'enable') return reply({ enabled, host: !child, me, profiles })
+      if (op === 'm3u' && unavailable) return reply({m3u:'#EXTM3U\n', total:0, count:0, revision:'1'})
       if (op === 'm3u') return reply({m3u:'#EXTM3U\namp://song/a\n', total:1, count:1, revision:'1'})
       if (op === 'page') return reply({ lists: [{ id: 'host:mix', name: 'Night drive', kind: 'playlist' }], books: [] })
       if (op === 'contacts') return reply({ contacts: r.params.child
@@ -122,6 +123,19 @@ test('ICQ desktop album links', async ({ page }) => {
     await page.getByRole('button', { name: 'Share album' }).click()
     await expect(page.getByRole('link', { name: new RegExp(title) })).toHaveAttribute('href', url)
   }
+})
+
+test('ICQ keeps Copy available when a shared list has no playable songs', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const calls = await fixture(page, false, 1, true)
+  await page.getByRole('button', { name: 'Enable ICQ' }).click()
+  await page.getByRole('button', { name: 'View profile for Jade' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('Night drive').click()
+  await expect(dialog.getByRole('button', { name: 'Play list' })).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Copy playlist' }).click()
+  await expect(dialog.getByText('Copied to Library · 0 available · 2 missing')).toBeVisible()
+  expect(calls.find(c => c.op === 'copy')).toMatchObject({ input: { id: 'host:mix', from_profile: 'b' } })
 })
 
 test('ICQ phone allows children to reply in public topics without admin controls', async ({ page }) => {

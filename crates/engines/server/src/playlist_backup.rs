@@ -360,6 +360,72 @@ impl HostLists {
         });
     }
 }
+// Check mapped tracks with Library even when a playlist grant is present.
+// A missing mapping has no rating. Never return its metadata to a limited profile.
+async fn copy_page(
+    ctx: &Ctx,
+    owner: &str,
+    local: &[String],
+    songs: &[Option<String>],
+    limits: &Value,
+    page: std::ops::Range<usize>,
+    row: &mut Value,
+) -> Result<()> {
+    let unknown_allowed = limits.is_null()
+        || limits["admin"] == true
+        || limits["no_profiles"] == true
+        || (limits["max_rating"] == "adult" && limits["allow_unrated"] == true);
+    let mut revision = Sha256::new();
+    let mut ids = Vec::new();
+    let mut keys = Vec::new();
+    let mut total = 0;
+    for (locals, mapped) in local.chunks(2000).zip(songs.chunks(2000)) {
+        let known = mapped.iter().flatten().collect::<Vec<_>>();
+        let mask: Vec<bool> = if known.is_empty() {
+            vec![]
+        } else {
+            parse(ok(ctx
+                .ask(
+                    "library",
+                    "has_songs",
+                    json!({"ids":known,"_limits":limits}),
+                )
+                .await)?)?
+        };
+        if mask.len() != known.len() {
+            return Err(denied());
+        }
+        let mut permitted = mask.into_iter();
+        for (track, song) in locals.iter().zip(mapped) {
+            let allowed = if song.is_some() {
+                permitted.next().ok_or_else(denied)?
+            } else {
+                unknown_allowed
+            };
+            if !allowed {
+                continue;
+            }
+            revision.update(track.as_bytes());
+            revision.update([0]);
+            if let Some(value) = song {
+                revision.update(value.as_bytes());
+            }
+            revision.update([0]);
+            if page.contains(&total) {
+                ids.push(song);
+                keys.push(digest(
+                    format!("{owner}\0{}\0{track}", row["id"]).as_bytes(),
+                ));
+            }
+            total += 1;
+        }
+    }
+    row["revision"] = json!(format!("{:x}", revision.finalize()));
+    row["total"] = json!(total);
+    row["song_ids"] = json!(ids);
+    row["slot_keys"] = json!(keys);
+    Ok(())
+}
 impl Server {
     pub(super) async fn send_playlists(&self, ctx: &Ctx) -> Result<Value> {
         let docs = ok(ctx.ask("playlists", "backup_snapshot", json!({})).await)?;
@@ -638,11 +704,22 @@ impl Server {
                         }
                         row["edit_revision"] = json!(mirror::revision(&d)?);
                     }
-                    if !restricted && p["from_profile"].is_string() {
+                    if !restricted && p["from_profile"].is_string() && p["copy_slots"] != true {
                         row["revision"] =
                             json!(digest(&serde_json::to_vec(&songs).map_err(|_| failed())?));
                     }
-                    if restricted {
+                    if p["copy_slots"] == true && p["from_profile"].is_string() && !editing {
+                        copy_page(
+                            ctx,
+                            &owner,
+                            local,
+                            &songs,
+                            &limits,
+                            offset..offset + limit,
+                            &mut row,
+                        )
+                        .await?;
+                    } else if restricted {
                         let mut visible = Vec::new();
                         let total = songs.len();
                         let mapped: Vec<_> = songs.into_iter().flatten().collect();
@@ -852,6 +929,40 @@ mod tests {
         save(&ctx, &b, &raw2).unwrap();
         assert_eq!(current(&ctx, &b).unwrap().len(), 1);
         assert_eq!(current(&ctx, &a).unwrap().len(), 3);
+        fake.replies.lock().unwrap().insert(
+            "icq.profile_dispatch".into(),
+            Outcome::Ok(
+                json!({"profile":"two","owner":"one","mode":"public","limits":{"admin":true}}),
+            ),
+        );
+        let mut copy =
+            json!({"device":a,"from_profile":"one","id":"p","copy_slots":true,"limit":1});
+        let first = host.device_playlists(&ctx, Some(&b), &copy).await.unwrap();
+        assert_eq!(first["total"], 2);
+        assert_eq!(first["song_ids"], json!([null]));
+        assert!(first.get("local_ids").is_none());
+        assert!(hex(first["slot_keys"][0].as_str().unwrap()));
+        copy["offset"] = json!(1);
+        let next = host.device_playlists(&ctx, Some(&b), &copy).await.unwrap();
+        assert_eq!(next["revision"], first["revision"]);
+        assert_eq!(next["slot_keys"], first["slot_keys"]);
+        fake.replies.lock().unwrap().insert(
+            "icq.profile_dispatch".into(),
+            Outcome::Ok(json!({"profile":"two","owner":"one","mode":"public","limits":{"admin":false,"max_rating":"adult","allow_unrated":true}})),
+        );
+        assert_eq!(
+            host.device_playlists(&ctx, Some(&b), &copy).await.unwrap()["total"],
+            2
+        );
+        fake.replies.lock().unwrap().insert(
+            "icq.profile_dispatch".into(),
+            Outcome::Ok(json!({"profile":"two","owner":"one","mode":"public","limits":{"admin":false,"max_rating":"all","allow_unrated":false}})),
+        );
+        let limited = host.device_playlists(&ctx, Some(&b), &copy).await.unwrap();
+        assert_eq!(limited["total"], 0);
+        assert_eq!(limited["slot_keys"], json!([]));
+        copy["id"] = json!("secret");
+        assert!(host.device_playlists(&ctx, Some(&b), &copy).await.is_err());
         // Managing another profile permits browsing but never profile edits.
         let mut edit =
             json!({"device":a,"from_profile":"one","id":"secret","profile_edit":{"action":"get"}});

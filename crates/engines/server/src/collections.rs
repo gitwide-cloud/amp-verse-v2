@@ -19,10 +19,13 @@ impl Server {
         }
         if self.host {
             // A host editing a linked device's list must own that profile too.
-            let viewer = p.get("profile_edit").map(|_| "host");
+            let viewer =
+                (p.get("profile_edit").is_some() || p["copy_slots"] == true).then_some("host");
             return self.device_playlists(ctx, viewer, &p).await;
         }
-        let mut result = if p.get("profile_edit").is_some()
+        // Copies require a live authorization check and cannot reuse a flattened browse page.
+        let mut result = if p["copy_slots"] == true
+            || p.get("profile_edit").is_some()
             || (p["mirrored"] == true && !p["mirror_version"].is_string())
         {
             self.send(ctx, "device_playlists", p).await?

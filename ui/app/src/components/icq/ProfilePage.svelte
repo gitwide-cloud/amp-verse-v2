@@ -12,11 +12,13 @@
   let selected = $state('')
   let copying = $state(false)
   let copied = $state('')
+  let receipt = $state('')
   async function copy(item: List) {
     copying = true
     error = ''
     try {
-      await call('playlists', 'copy', { id: item.id, from_profile: owner })
+      const result = await call<{available?:number,missing?:number}>('playlists', 'copy', { id: item.id, from_profile: owner })
+      receipt = result?.missing ? `Copied to Library · ${result.available} available · ${result.missing} missing` : 'Copied to Library'
       copied = item.id
     } catch (e) { error = errorText(e) }
     finally { copying = false }
@@ -87,20 +89,21 @@
             <span>{item.name}</span><small>M3U {selected===item.id ? '▴' : '▾'}</small>
           </button>
           {#if selected===item.id}
-            {#if songs.length}
+            {#if songs.length || (!busy && !error)}
               {@const label = item.smart ? 'Copy current songs to a playlist' : item.kind === 'crate' ? 'Copy crate' : 'Copy playlist'}
               <div class="actions">
-                <button class="amp-btn small" onclick={() => player.playList({id:item.id,as_profile:owner}, item.smart ? 'smart' : item.kind === 'crate' ? 'crate' : 'playlist', item.name).catch(e => error = errorText(e))}>Play list</button>
+                {#if songs.length}<button class="amp-btn small" onclick={() => player.playList({id:item.id,as_profile:owner}, item.smart ? 'smart' : item.kind === 'crate' ? 'crate' : 'playlist', item.name).catch(e => error = errorText(e))}>Play list</button>{/if}
                 <button class="amp-btn small copy" title={label} aria-label={label} disabled={copying || copied === item.id} onclick={() => copy(item)}>
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                     <rect x="2" y="2" width="16" height="16" rx="3"/>
                     <path d="M18 6h1a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3v-1"/>
                   </svg>
                 </button>
-                <small role="status">{copying ? 'Copying…' : copied === item.id ? 'Copied to Library' : ''}</small>
+                <small role="status">{copying ? 'Copying…' : copied === item.id ? receipt : ''}</small>
               </div>
-              <ol>{#each songs as s}<li>{s.title} <small>{s.artist}</small></li>{/each}</ol>
-            {:else if !busy && !error}<p>No available songs.</p>{/if}
+              {#if songs.length}<ol>{#each songs as s}<li>{s.title} <small>{s.artist}</small></li>{/each}</ol>
+              {:else}<p>No songs are available to play. You can still copy this list.</p>{/if}
+            {/if}
             {#if busy}<p role="status">Loading songs…</p>
             {:else if offset < total}<button class="amp-btn small" onclick={() => expand(item,true)}>Show more</button>{/if}
           {/if}
