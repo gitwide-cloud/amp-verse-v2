@@ -1,5 +1,6 @@
 use super::*;
 use amp_pcm::DECODE_BLOCK_SAMPLES as BLOCK;
+use std::time::Duration;
 use std::{
     io::{self, Read, Seek, SeekFrom},
     sync::{
@@ -21,6 +22,8 @@ pub(crate) struct Stream {
     buffered: AtomicUsize,
     total: AtomicUsize,
     complete: AtomicBool,
+    reconnecting: AtomicBool,
+    lease: tokio::sync::watch::Sender<()>,
 }
 
 impl Stream {
@@ -32,6 +35,8 @@ impl Stream {
             buffered: AtomicUsize::new(0),
             total: AtomicUsize::new(0),
             complete: AtomicBool::new(false),
+            reconnecting: AtomicBool::new(false),
+            lease: tokio::sync::watch::channel(()).0,
         }
     }
     fn push(&self, samples: Vec<f32>, duration: f64) -> Result<usize, String> {
@@ -59,6 +64,9 @@ impl Stream {
     }
     pub(crate) fn loading(&self) -> bool {
         !self.complete.load(Acquire)
+    }
+    pub(crate) fn reconnecting(&self) -> bool {
+        self.reconnecting.load(Acquire)
     }
     pub(crate) fn failed(&self) -> bool {
         self.buffered.load(Acquire) == FAILED
@@ -89,6 +97,55 @@ impl Stream {
             .copied()
             .take(if self.failed() { 0 } else { self.frames() * 2 })
     }
+}
+
+// Keep the decoder at its exact byte offset during a route change. Never hold
+// the deck alive across an RPC or sleep, and validate successful replies once.
+async fn range(ctx: &Ctx, query: &Value, weak: &Weak<Stream>) -> Result<Value, ApiError> {
+    let (mut cancelled, established) = {
+        let stream = weak.upgrade().ok_or_else(failed)?;
+        if stream.failed() {
+            return Err(failed());
+        }
+        (
+            stream.lease.subscribe(),
+            stream.buffered.load(Acquire) >= START,
+        )
+    };
+    let retry = async {
+        if !established {
+            return read(ctx, query).await;
+        }
+        let mut delays = [150, 400, 1000].into_iter();
+        loop {
+            match ctx.ask("player", "dj_audio", query).await {
+                Outcome::Ok(part) => return Ok(part),
+                Outcome::Error(e)
+                    if matches!(
+                        e.code,
+                        ErrorCode::Timeout | ErrorCode::Busy | ErrorCode::Failed
+                    ) =>
+                {
+                    weak.upgrade()
+                        .ok_or_else(failed)?
+                        .reconnecting
+                        .store(true, Release);
+                    tokio::time::sleep(Duration::from_millis(delays.next().unwrap_or(2000))).await;
+                }
+                Outcome::Error(e) => return Err(e),
+            }
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        _ = cancelled.changed() => return Err(failed()),
+        result = tokio::time::timeout(Duration::from_secs(75), retry) =>
+            result.unwrap_or_else(|_| Err(ApiError::new(ErrorCode::Timeout, "Playback connection interrupted."))),
+    };
+    if let Some(stream) = weak.upgrade() {
+        stream.reconnecting.store(false, Release);
+    }
+    result
 }
 
 // Symphonia probes the end of the Ogg stream for its exact length, then returns
@@ -137,7 +194,8 @@ impl Read for Source {
             if !(self.start..self.start + self.range.len() as u64).contains(&self.pos) {
                 self.query["offset"] = json!(self.pos);
                 self.range = tokio::runtime::Handle::current()
-                    .block_on(fetch(&self.ctx, &mut self.query))
+                    .block_on(range(&self.ctx, &self.query, &self.stream))
+                    .and_then(|part| validate(&mut self.query, part))
                     .map_err(|_| {
                         if let Some(s) = self.stream.upgrade() {
                             s.buffered.store(FAILED, Release);
@@ -199,7 +257,9 @@ pub(crate) async fn open(ctx: &Ctx, song: &str) -> Result<Arc<Stream>, ApiError>
                 if weak.upgrade().is_none_or(|s| s.failed()) {
                     return Err(failed());
                 }
-                tokio::runtime::Handle::current().block_on(authorize_end(&ctx, &query))
+                let check =
+                    tokio::runtime::Handle::current().block_on(range(&ctx, &query, &weak))?;
+                authorize_end(&query, check)
             });
         if let Some(stream) = weak.upgrade() {
             if result.is_ok() {

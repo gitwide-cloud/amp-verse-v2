@@ -58,6 +58,10 @@ async fn fetch(ctx: &Ctx, query: &mut Value) -> Result<Vec<u8>, ApiError> {
         }
         part = retry;
     }
+    validate(query, part)
+}
+
+fn validate(query: &mut Value, part: Value) -> Result<Vec<u8>, ApiError> {
     let length = part["length"]
         .as_u64()
         .filter(|n| (1..=MAX_COMPRESSED).contains(n))
@@ -97,8 +101,7 @@ async fn fetch(ctx: &Ctx, query: &mut Value) -> Result<Vec<u8>, ApiError> {
     Ok(chunk)
 }
 
-async fn authorize_end(ctx: &Ctx, query: &Value) -> Result<(), ApiError> {
-    let check = read(ctx, query).await?;
+fn authorize_end(query: &Value, check: Value) -> Result<(), ApiError> {
     if check["data"] != ""
         || check["scope"] != query["scope"]
         || check["variant"] != query["variant"]
@@ -130,7 +133,7 @@ pub(super) async fn decode(ctx: &Ctx, song: &str, local: bool) -> Result<Vec<f32
     .map_err(|_| failed())?
     .map_err(|_| failed())?;
     // Revalidate after the potentially long decode, before replacing either deck.
-    authorize_end(ctx, &query).await?;
+    authorize_end(&query, read(ctx, &query).await?)?;
     Ok(samples)
 }
 
@@ -142,6 +145,8 @@ mod tests {
     struct Gate {
         stalled: tokio::sync::Notify,
         resume: tokio::sync::Notify,
+        interrupted: std::sync::Mutex<Option<Value>>,
+        in_flight: tokio::sync::Mutex<()>,
     }
     struct Fixture(Vec<u8>, bool, std::sync::atomic::AtomicUsize, Option<Gate>);
     #[async_trait::async_trait]
@@ -174,6 +179,16 @@ mod tests {
             if let Some(gate) = &self.3
                 && offset == 65536
             {
+                {
+                    let mut interrupted = gate.interrupted.lock().unwrap();
+                    if let Some(first) = interrupted.as_ref() {
+                        assert_eq!(first, &p);
+                    } else {
+                        *interrupted = Some(p);
+                        return Outcome::error(ErrorCode::Failed, "Wi-Fi disconnected");
+                    }
+                }
+                let _active = gate.in_flight.lock().await;
                 gate.stalled.notify_one();
                 if tokio::time::timeout(std::time::Duration::from_secs(10), gate.resume.notified())
                     .await
@@ -204,7 +219,7 @@ mod tests {
         })
         .unwrap();
         assert!(opus.len() > 140000);
-        for deny in [false, true] {
+        for (deny, unload) in [(false, false), (true, false), (false, true)] {
             let backend = Arc::new(Fixture(
                 opus.clone(),
                 deny,
@@ -232,6 +247,20 @@ mod tests {
                 cues: vec![],
             });
             voice.playing = true;
+            assert!(stream.reconnecting());
+            assert!(voice.state().reconnecting);
+            if unload {
+                assert!(gate.in_flight.try_lock().is_err());
+                drop(stream);
+                voice.stop_stream();
+                let _released =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), gate.in_flight.lock())
+                        .await
+                        .expect("dropping a deck must cancel its pending retry");
+                assert!(!voice.playing);
+                assert!(voice.state().song.is_none());
+                continue;
+            }
             let mut out = vec![0.; 96000];
             mixer::preview_block(&mut voice, &mut out);
             assert!(out.iter().any(|s| s.abs() > 0.01));
@@ -242,6 +271,7 @@ mod tests {
             mixer::preview_block(&mut voice, &mut out);
             assert_eq!(voice.pos, stalled);
             assert!(voice.playing);
+            assert!(voice.state().buffering);
             gate.resume.notify_one();
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 while stream.loading() && !stream.failed() {
@@ -251,12 +281,15 @@ mod tests {
             .await
             .unwrap();
             mixer::preview_block(&mut voice, &mut out);
+            assert!(!stream.reconnecting());
             if deny {
                 assert_eq!(voice.pos, stalled);
                 assert!(!voice.playing);
                 assert!(voice.state().song.is_none());
             } else {
                 assert!(voice.pos > stalled);
+                assert!(out.iter().any(|s| s.abs() > 0.01));
+                assert!(!voice.state().buffering);
             }
         }
     }

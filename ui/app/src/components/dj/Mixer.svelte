@@ -3,7 +3,8 @@
   // the crossfader, knobs (Simple: filter and bass; Pro: full EQ and filter), the DJ⚡Ai
   // buttons (Mix now, Hold, Skip B) and the mixer: channel volumes, headphones.
   import Knob from './Knob.svelte'
-  import { dj, section, time } from '../../lib/dj.svelte'
+  import { dj, time } from '../../lib/dj.svelte'
+  import { plannedDeck } from '../../lib/djTransport'
   import { call } from '../../lib/engine'
   import { spectrum, neon } from '../../lib/sections'
   interface Props { outputs: string[], phone?: boolean }
@@ -14,8 +15,8 @@
   const mini = $derived(phone && dj.auto)
   // Overview window (issue 360 mockups): Simple shows 40 s with the playhead in the middle;
   // Pro shows 32 bars of the playing song with the playhead at 40 % and bar numbers on top.
-  const playingD = $derived(dj.state ? (['a', 'b'] as const).find(d => dj.state![d].playing) ?? 'a' : 'a')
-  const refBpm = $derived.by(() => { const s = dj.deck(playingD); return s?.bpm ? s.bpm * s.rate : null })
+  const reference = $derived(dj.reference ? dj.deck(dj.reference) : null)
+  const refBpm = $derived(reference?.bpm ? reference.bpm * reference.rate : null)
   const WINDOW = $derived(pro && refBpm ? (32 * 240) / refBpm : pro ? 60 : 40)
   const HEAD = $derived(pro ? 0.4 : 0.5)
   const lane = (deck: 'a' | 'b') => {
@@ -50,7 +51,7 @@
   const la = $derived(lane('a'))
   const lb = $derived(lane('b'))
   // The next planned mix, on the lane of the deck that's playing now.
-  const playingDeck = $derived(dj.state ? (['a', 'b'] as const).find(d => dj.state![d].playing) : undefined)
+  const playingDeck = $derived(plannedDeck(dj.state, dj.plan))
   const next = $derived(dj.plan?.running ? dj.plan.next[0] : undefined)
   const zone = $derived.by(() => {
     if (!next || !playingDeck) return null
@@ -59,12 +60,8 @@
     if (left > 100 || left + width < 0) return null
     return { deck: playingDeck, left: Math.max(0, left), width: Math.min(100 - Math.max(0, left), width) }
   })
-  const label = (deck: 'a' | 'b') => {
-    const s = dj.deck(deck); if (!s?.song) return 'Empty'
-    const t = section(dj.songs[s.song], s.seconds, null).split(' · ')[0]
-    return (t ? t[0] + t.slice(1).toLowerCase() : 'Ready')
-  }
   const mixLine = $derived.by(() => {
+    if (dj.state?.a.buffering || dj.state?.b.buffering) return 'Waiting for audio…'
     if (dj.state?.transitioning || dj.mixing) return 'Mixing…'
     if (!dj.auto) return dj.plan?.running ? 'You took over. DJ⚡Ai is waiting.' : 'You\'re mixing'
     if (!next || !playingDeck) return 'DJ⚡Ai is picking the next song'
@@ -126,7 +123,7 @@
   const meter = (level: number) => { const l = Math.round(Math.min(1, level) * 100)
     return `linear-gradient(to top, var(--amp-ok) 0 ${Math.min(l, 60)}%, var(--amp-warn) ${Math.min(l, 60)}% ${Math.min(l, 85)}%, var(--amp-danger) ${Math.min(l, 85)}% ${l}%, var(--amp-raised) ${l}%)` }
   const ruler = $derived.by(() => {
-    const s = dj.deck(playingD); if (!refBpm || !s) return ['1', '5', '9', '13', '17', '21', '25', '29', '33']
+    const s = reference; if (!refBpm || !s) return ['1', '5', '9', '13', '17', '21', '25', '29', '33']
     const first = Math.max(0, Math.floor(((s.seconds - WINDOW * HEAD) * refBpm) / 240))
     return Array.from({ length: 9 }, (_, i) => String(first + 1 + i * 4))
   })
@@ -196,10 +193,10 @@
           {#if l}
             {#each l.bars as b}<span style:height="{b.h}%" style:background={b.c} style:color={b.c} style:filter="saturate(1.45) brightness({b.light ?? 1})" style:box-shadow="0 0 {b.glow ?? 0}px currentColor"></span>{/each}
             {#each l.flags as f}{#if f.label}<em class="flag" style:left="{f.x}%">{f.label}</em>{/if}{/each}
+            {#if zone?.deck === deck}<span class="zone" style:left="{zone.left}%" style:width="{zone.width}%"></span>{/if}
           {:else}<i>Deck {deck.toUpperCase()} is empty</i>{/if}
         </div>
       {/each}
-      {#if zone}<span class="zone" style:left="{zone.left}%" style:width="{zone.width}%"></span>{/if}
       <span class="head" style:left="40%" aria-hidden="true"></span>
     {:else}
       {#each [['a', la], ['b', lb]] as const as [deck, l]}
@@ -217,9 +214,9 @@
       <span class="head" aria-hidden="true"></span>
     {/if}
     <div class="line">
-      <span class="a">A · {label('a').toUpperCase()}</span>
-      <span>{dj.plan?.hold ? 'DJ⚡Ai is holding this song' : mixLine}</span>
-      <span class="b">B · {label('b').toUpperCase()}{!pro && !dj.deck('b')?.playing && dj.deck('b')?.song ? ' · cued' : ''}</span>
+      <span class="a">A · {dj.deckLabel('a')}</span>
+      <span>{dj.auto && dj.plan?.hold ? 'DJ⚡Ai is holding this song' : mixLine}</span>
+      <span class="b">B · {dj.deckLabel('b')}</span>
     </div>
   </div>
 {/snippet}
@@ -232,9 +229,15 @@
   </div>
 {/snippet}
 
+{#snippet mixMeter(deck: 'a' | 'b')}
+  {@const level = dj.mixLevel(deck)}
+  <span class="vu" style:background={meter(level)} role="meter" aria-label="Deck {deck.toUpperCase()} mix level"
+    aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(level * 100)}></span>
+{/snippet}
+
 {#snippet xfader(big: boolean)}
   <div data-part="crossfader" class="cross" class:big>
-    {#if big}<span class="vu" style:background={meter(dj.deck('a')?.level ?? 0)} aria-hidden="true"></span>{/if}
+    {@render mixMeter('a')}
     <span class="a">A</span>
     <div class="xtrack" role="slider" tabindex="0" aria-label="Crossfader" aria-valuemin={-1} aria-valuemax={1} aria-valuenow={Number(cross.toFixed(2))}
       aria-valuetext={Math.abs(cross) < 0.02 ? 'Centre' : cross < 0 ? `Towards A ${Math.round(-cross * 100)}%` : `Towards B ${Math.round(cross * 100)}%`}
@@ -242,7 +245,7 @@
       <span class="thumb" style:left="calc({(cross + 1) * 50}% - var(--tw) / 2)"></span>
     </div>
     <span class="b">B</span>
-    {#if big}<span class="vu" style:background={meter(dj.deck('b')?.level ?? 0)} aria-hidden="true"></span>{/if}
+    {@render mixMeter('b')}
   </div>
 {/snippet}
 
@@ -349,7 +352,6 @@
   .phone .wave { height: 34px; }
   .phone .overview.pro { gap: 3px; }
   .phone .overview.pro .head { top: -2px; bottom: 18px; }
-  .phone .overview.pro > .zone { top: 30px; bottom: 18px; }
   .phone .chans { grid-template-columns: 1fr 34px 1fr; flex: 1; }
   .phone .ch { gap: 8px; }
   .phone .knobcol { gap: 4px; }
@@ -381,7 +383,7 @@
   .wave { position: relative; height: 62px; display: flex; align-items: center; gap: 1px; }
   .wave > span { flex: 1; border-radius: 1px; min-height: 0; }
   .flag { position: absolute; top: -2px; width: 16px; height: 14px; margin-left: -8px; border-radius: 3px; background: var(--c); color: var(--amp-on-accent); font-size: 10px; font-weight: 800; font-style: normal; display: grid; place-items: center; }
-  .overview.pro > .zone { position: absolute; top: 14px; bottom: 22px; border-radius: 6px; border: 1px dashed color-mix(in srgb, var(--amp-text) 55%, transparent); background: color-mix(in srgb, var(--amp-text) 6%, transparent); }
+  .wave > .zone { position: absolute; inset-block: 0; border-radius: 6px; border: 1px dashed color-mix(in srgb, var(--amp-text) 55%, transparent); background: color-mix(in srgb, var(--amp-text) 6%, transparent); }
   .overview.pro .head { position: absolute; top: 14px; bottom: 22px; width: 2px; background: var(--amp-text); }
   .line { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--amp-text-2); }
   .pro .line { font-size: 12px; }
@@ -395,6 +397,7 @@
   .cross .a { font-weight: 800; color: var(--amp-deck-a); }
   .cross .b { font-weight: 800; color: var(--amp-deck-b); }
   .vu { width: 10px; height: 64px; border-radius: 5px; flex: none; opacity: .85; }
+  .cross:not(.big) .vu { width: 6px; height: 24px; }
   .xtrack { flex: 1; height: 6px; border-radius: 3px; background: var(--amp-raised); position: relative; cursor: ew-resize; touch-action: none; }
   .thumb { position: absolute; top: -11px; width: var(--tw); height: 28px; border-radius: 5px; background: var(--amp-text-soft); }
   .big .thumb { top: -12px; height: 30px; border-radius: 6px; }

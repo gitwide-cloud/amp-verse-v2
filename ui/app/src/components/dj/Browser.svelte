@@ -127,9 +127,9 @@
   })
 
   // What's playing now: the deck that's live, else A.
-  const master = $derived(dj.state ? (['a', 'b'] as const).find(d => dj.state![d].playing) ?? 'a' : 'a')
-  const now = $derived(dj.state?.[master].song ? pool.find(s => s.id === dj.state![master].song) : undefined)
-  const nowBpm = $derived(dj.state?.[master].bpm ? dj.state![master].bpm! * dj.state![master].rate : now?.bpm ?? null)
+  const master = $derived(dj.reference ? dj.deck(dj.reference) : null)
+  const now = $derived(master?.song ? pool.find(s => s.id === master?.song) : undefined)
+  const nowBpm = $derived(master?.bpm ? master.bpm * master.rate : now?.bpm ?? null)
   // Camelot: same number, ±1, or the relative major/minor.
   function keyFit(a: string | null, b: string | null): 'yes' | 'near' | 'no' | null {
     const m = (k: string | null) => k?.match(/^(\d{1,2})([AB])$/)

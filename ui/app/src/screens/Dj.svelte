@@ -103,7 +103,7 @@
   const pro = $derived(dj.prefs.view === 'pro')
   // Issue 360: Pro always has decks 3–6 beside A and B (desktop only).
   const six = $derived(pro && !narrow && dj.prefs.six)
-  const master = $derived(dj.state ? (['a', 'b'] as const).find(d => dj.state![d].playing) : undefined)
+  const master = $derived(dj.reference)
   const bpm = $derived(master && dj.state![master].bpm ? (dj.state![master].bpm! * dj.state![master].rate).toFixed(1) : '–')
   const styleName = $derived(vibeFor(dj.prefs.style).name)
 
@@ -188,6 +188,11 @@
       <MeBadge size={pro ? 30 : 32} />
       {/if}
     </header>
+    {#each ['a', 'b'] as const as deck}
+      {#if dj.deck(deck)?.reconnecting}
+        <p class="note" role="status">Deck {deck.toUpperCase()} · Reconnecting to the music server…</p>
+      {/if}
+    {/each}
     {#if narrow && dj.auto}
       <div class="phone">
         <div class="choices"><button class="pill" onclick={openMixing} aria-haspopup="dialog">Vibe · {styleName} ▾</button>{@render tricks()}</div>

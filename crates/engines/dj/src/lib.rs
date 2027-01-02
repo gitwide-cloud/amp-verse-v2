@@ -182,7 +182,6 @@ pub struct Dj {
     preview: Arc<Mutex<Voice>>,
     main: Option<output::Output>,
     headphones: Option<output::Output>,
-    media_paused: Arc<Mutex<Option<Vec<bool>>>>,
     main_id: Option<String>,
     preview_id: Option<String>,
     tick: Option<tokio::task::JoinHandle<()>>,
@@ -450,6 +449,10 @@ impl Dj {
                 ));
             }
         }
+        // The AI retries Busy on its next tick. A paused deck is not an ended song.
+        if ai && method != "set_auto" && self.mixer.lock().unwrap().media_paused.is_some() {
+            return Err(ApiError::new(ErrorCode::Busy, "The mix is paused."));
+        }
         if method == "state" {
             return Ok(json!(self.mixer.lock().unwrap().state()));
         }
@@ -472,7 +475,10 @@ impl Dj {
                 | "stop_preview"
                 | "set_auto"
         ) {
-            *self.media_paused.lock().unwrap() = None;
+            let mut mixer = self.mixer.lock().unwrap();
+            if mixer.media_paused.take().is_some() {
+                mixer.cancel();
+            }
         }
         match method {
             "waveform" => {
@@ -500,19 +506,22 @@ impl Dj {
                 if !matches!(action, "play" | "pause" | "stop") {
                     return Err(bad());
                 }
-                let mut paused = self.media_paused.lock().unwrap();
-                if (action == "pause" && paused.is_some()) || (action == "play" && paused.is_none())
+                let mut mixer = self.mixer.lock().unwrap();
+                if (action == "pause" && mixer.media_paused.is_some())
+                    || (action == "play" && mixer.media_paused.is_none())
                 {
                     return Ok(Value::Null);
                 }
-                let mut mixer = self.mixer.lock().unwrap();
                 let mut preview = self.preview.lock().unwrap();
-                let Mixer { decks, pads, .. } = &mut *mixer;
-                let mut restore = paused.take().unwrap_or_default().into_iter();
+                let mut restore = mixer.media_paused.take().unwrap_or_default().into_iter();
+                let Mixer {
+                    decks, pads, side, ..
+                } = &mut *mixer;
                 let mut saved = vec![];
                 for voice in decks
                     .iter_mut()
                     .chain(pads)
+                    .chain(side)
                     .chain(std::iter::once(&mut *preview))
                 {
                     saved.push(voice.playing);
@@ -520,7 +529,7 @@ impl Dj {
                         action == "play" && restore.next() == Some(true) && voice.audio.is_some();
                 }
                 if action == "pause" {
-                    *paused = Some(saved)
+                    mixer.media_paused = Some(saved)
                 }
                 if action == "stop" {
                     for deck in &mut mixer.decks {
@@ -1294,14 +1303,13 @@ impl Engine for Dj {
             }
         });
         let preview = self.preview.clone();
-        let paused = self.media_paused.clone();
         self.tick = Some(tokio::spawn(async move {
             let mut audible = (false, false);
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(100));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                let (state, playing) = {
+                let (state, playing, resumable) = {
                     let m = mixer.lock().unwrap();
                     let live = m.live();
                     // Commands can start playback that ends before the next tick.
@@ -1309,10 +1317,10 @@ impl Engine for Dj {
                     (
                         (live || changed).then(|| m.state()),
                         live || m.pads.iter().any(|v| v.playing),
+                        m.media_paused.is_some(),
                     )
                 };
                 let playing = playing || preview.lock().unwrap().playing;
-                let resumable = paused.lock().unwrap().is_some();
                 if (playing, resumable) != audible {
                     audible = (playing, resumable);
                     ctx.announce("dj.audio", json!({"playing":playing,"resumable":resumable}));
@@ -1338,7 +1346,6 @@ impl Engine for Dj {
             tick.abort();
         }
         self.main = None;
-        *self.media_paused.lock().unwrap() = None;
         self.live = None;
         self.headphones = None;
         *self.mixer.lock().unwrap() = Mixer::default();

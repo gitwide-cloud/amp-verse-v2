@@ -382,6 +382,10 @@ impl Voice {
         self.stretch = Stretch::default();
     }
     pub fn state(&self) -> DeckState {
+        let stream = self.audio.as_ref().and_then(|a| a.stream.as_ref());
+        // Retries can start while the deck still has playable PCM. Only a waiting
+        // transport is silent at its current position (see frame below).
+        let buffering = self.playing && stream.is_some_and(|s| s.waiting(self.pos as usize));
         let fx = self
             .effects
             .as_ref()
@@ -434,7 +438,9 @@ impl Voice {
             lofi_bits: fx.lofi_bits,
             lofi_hold_frames: fx.lofi_hold_frames,
             lofi_mix: fx.lofi_mix,
-            level: self.level(),
+            level: if buffering { 0. } else { self.level() },
+            reconnecting: stream.is_some_and(|s| s.reconnecting()),
+            buffering,
         }
     }
     /// Loudness just ahead of the playhead after the channel fader, 0 to 1, for the meters.
@@ -576,6 +582,8 @@ struct Fade {
     elapsed: usize,
 }
 pub struct Mixer {
+    /// Saved transport flags while Android media controls own the pause.
+    pub media_paused: Option<Vec<bool>>,
     pub decks: [Voice; 2],
     pub cross: f32,
     pub manual: bool,
@@ -592,6 +600,7 @@ pub struct Mixer {
 impl Default for Mixer {
     fn default() -> Self {
         Self {
+            media_paused: None,
             decks: Default::default(),
             pads: Default::default(),
             side: Default::default(),
@@ -764,6 +773,12 @@ impl Mixer {
         }
     }
     pub fn render(&mut self, buf: &mut [f32]) {
+        // A stopped outgoing voice normally triggers the next deck immediately.
+        // A media pause freezes the entire mix, including any pending handoff.
+        if self.media_paused.is_some() {
+            buf.fill(0.);
+            return;
+        }
         // Recover if the client disappears with a finger down.
         for deck in &mut self.decks {
             if deck

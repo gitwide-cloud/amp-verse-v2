@@ -91,7 +91,7 @@
   }
 </script>
 
-<section data-part="deck" data-deck={deck} class="deck" class:pro={pro && !compact} class:compact class:live={!!s?.playing} style:--c="var(--amp-deck-{deck})" style:--on="var(--amp-on-deck-{deck})" aria-label="Deck {name}">
+<section data-part="deck" data-deck={deck} class="deck" class:pro={pro && !compact} class:compact class:live={!!s?.playing && !s.buffering} style:--c="var(--amp-deck-{deck})" style:--on="var(--amp-on-deck-{deck})" aria-label="Deck {name}">
   <div class="top" class:flip={deck === 'b'}>
     {#if pro && !compact}
       <div class="pitchcol">

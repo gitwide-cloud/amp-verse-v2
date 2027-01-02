@@ -3,6 +3,8 @@
 // Faders send at most every 40 ms; while a control is being moved, its value isn't overwritten by
 // announcements for half a second, so it doesn't jump back under the finger.
 import type { Deck, DeckState, SideState, State } from '@amp/api/dj'
+import { onConnection } from '@amp/api'
+import { mixLevel, referenceDeck } from './djTransport'
 import type { Plan, SongRequest } from '@amp/api/dj-ai'
 import type { Song } from '@amp/api/library'
 import { call, listen, EngineError } from './engine'
@@ -57,6 +59,8 @@ function songInfo(s: Song): SongInfo {
 
 class DjStore {
   state: State | null = $state(null)
+  // Keep the last engine snapshot separate from pending slider positions.
+  private measured = $state.raw({ reference: referenceDeck(null), a: 0, b: 0 })
   plan: Plan | null = $state(null)
   requests: SongRequest[] = $state([])
   songs: Record<string, SongInfo> = $state({})
@@ -97,15 +101,61 @@ class DjStore {
   private noteTimer: ReturnType<typeof setTimeout> | undefined
   private stops: (() => void)[] = []
   private users = 0
+  private session = 0
+  private aiSession = 0
+  private serviceLost = false
+
+  // Android can replace the DJ service without disconnecting the host WebView.
+  // Its fresh, idle mixer won't publish a deck tick until playback starts.
+  private engineChanged({ id, state }: { id: string, state: string }) {
+    if (id !== 'dj' && id !== 'dj.ai') return
+    if (state === 'running') {
+      if (id === 'dj') {
+        if (this.serviceLost) this.session++
+        void this.load()
+      } else if (!this.serviceLost) {
+        this.aiSession++
+        void this.loadPlan()
+      }
+      return
+    }
+    this.aiSession++
+    this.aiInstalled = false
+    this.plan = null
+    this.requests = []
+    if (id !== 'dj') return
+    this.session++
+    this.serviceLost = true
+    this.stopManualMix()
+    this.held.clear()
+    this.queued.clear()
+    this.timers.forEach(timer => clearTimeout(timer))
+    this.timers.clear()
+    this.listening = null
+    this.state = null
+    this.measured = { reference: undefined, a: 0, b: 0 }
+    this.status = 'error'
+    this.problem = 'The DJ service stopped. Waiting for it to reconnect.'
+  }
 
   /** Call from the DJ screen's onMount; returns the cleanup. */
   start(): () => void {
     if (this.users++ === 0) {
-      this.load()
+      let disconnected = false
+      this.stops.push(onConnection(up => {
+        if (up && disconnected) void this.load()
+        disconnected = !up
+      }))
       if (this.sampleVolume !== 1) void call("dj", "sample_volume", { value: this.sampleVolume }).catch(() => {})
-      this.stops.push(listen(['dj.decks'], a => this.apply(a.data as State)))
-      this.stops.push(listen(['dj.ai.plan'], a => { this.plan = a.data as Plan; this.fetchSongs() }))
-      this.stops.push(listen(['dj.ai.requests'], () => this.loadRequests()))
+      this.stops.push(listen(['core.engines'], a => this.engineChanged(a.data as { id: string, state: string })))
+      this.stops.push(listen(['dj.decks'], a => { if (!this.serviceLost) this.apply(a.data as State) }))
+      this.stops.push(listen(['dj.ai.plan'], a => {
+        if (this.serviceLost || !this.aiInstalled) return
+        this.plan = a.data as Plan
+        this.fetchSongs()
+      }))
+      this.stops.push(listen(['dj.ai.requests'], () => { if (this.aiInstalled) void this.loadRequests() }))
+      void this.load()
     }
     return () => {
       if (--this.users > 0) return
@@ -114,31 +164,53 @@ class DjStore {
   }
 
   async load() {
+    const session = this.session
     try {
-      this.apply(await call<State>('dj', 'state'))
+      const previous = this.state
+      const snapshot = await call<State>('dj', 'state')
+      if (session !== this.session) return
+      this.serviceLost = false
+      if (this.state === previous) this.apply(snapshot)
       this.status = 'ready'
     } catch (e) {
+      if (session !== this.session || this.serviceLost) return
       if (e instanceof EngineError && e.missing) this.status = 'missing'
       else { this.status = 'error'; this.problem = (e as Error).message }
       return
     }
-    call<string[]>('dj', 'filters').then(f => (this.filters = f)).catch(() => {})
+    call<string[]>('dj', 'filters').then(f => { if (session === this.session) this.filters = f }).catch(() => {})
+    await this.loadPlan()
+  }
+
+  private async loadPlan() {
+    const session = this.aiSession
     try {
-      this.plan = await call<Plan>('dj.ai', 'plan')
+      const previous = this.plan
+      const plan = await call<Plan>('dj.ai', 'plan')
+      if (session !== this.aiSession) return
+      this.aiInstalled = true
+      if (this.plan === previous) this.plan = plan
       await this.loadRequests()
       this.fetchSongs()
     } catch (e) {
-      if (e instanceof EngineError && e.missing) this.aiInstalled = false
+      if (session === this.aiSession && e instanceof EngineError && e.missing) this.aiInstalled = false
     }
   }
 
   private async loadRequests() {
-    try { this.requests = await call<SongRequest[]>('dj.ai', 'requests') } catch { /* shown as empty */ }
+    const session = this.aiSession
+    try {
+      const requests = await call<SongRequest[]>('dj.ai', 'requests')
+      if (session !== this.aiSession) return
+      this.requests = requests
+    } catch { /* shown as empty */ }
     this.fetchSongs()
   }
 
   private apply(next: State) {
     const now = performance.now()
+    this.measured = { reference: referenceDeck(next), a: mixLevel(next, 'a'), b: mixLevel(next, 'b') }
+    if (next.transitioning) this.held.delete('cross')
     for (const [key, h] of this.held) {
       if (h.until < now) { this.held.delete(key); continue }
       write(next, key, h.value)
@@ -199,6 +271,23 @@ class DjStore {
   }
 
   deck(d: Deck): DeckState | null { return this.state?.[d] ?? null }
+  get reference() { return this.measured.reference }
+  mixLevel(deck: Deck) { return this.measured[deck] }
+
+  deckLabel(deck: Deck, detail = false) {
+    const s = this.deck(deck)
+    if (!s?.song) return 'EMPTY'
+    const info = this.songs[s.song]
+    if (!s.playing) {
+      if (s.duration > 0 && s.seconds >= s.duration) return 'ENDED'
+      const incoming = this.auto && this.plan?.next[0]
+      if (incoming && incoming.deck === deck && incoming.song === s.song) return 'CUED'
+      return s.seconds > 0 ? 'PAUSED' : 'READY'
+    }
+    if (s.buffering) return 'BUFFERING'
+    const text = section(info, s.seconds, s.bpm ? s.bpm * s.rate : null) || 'PLAYING'
+    return detail ? text : text.split(' · ')[0]
+  }
 
   // Decks
   load_(deck: Deck, song: string) { return this.act('dj', 'load', { deck, song }) }
@@ -361,14 +450,17 @@ class DjStore {
   /** "Mix now" while you mix: start the other deck and move the crossfader over 8 seconds. */
   async manualMix() {
     const s = this.state; if (!s || this.mixing) return
-    const from: Deck = s.crossfader <= 0 ? 'a' : 'b'
+    const session = this.session
+    const from = this.reference ?? (s.crossfader <= 0 ? 'a' : 'b')
     const to: Deck = from === 'a' ? 'b' : 'a'
     if (!s[to].song) { this.say(`Load a song on deck ${to.toUpperCase()} first.`); return }
     if (!s[to].playing && !(await this.act('dj', 'play', { deck: to }))) return
+    if (session !== this.session) return
     this.mixing = true
     const start = s.crossfader, end = to === 'b' ? 1 : -1, ms = 8000, t0 = performance.now()
     await new Promise<void>(done => {
       const step = () => {
+        if (session !== this.session || !this.mixing) return done()
         const k = Math.min(1, (performance.now() - t0) / ms)
         const eased = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2
         this.crossfader(start + (end - start) * eased)
@@ -376,6 +468,7 @@ class DjStore {
       }
       requestAnimationFrame(step)
     })
+    if (session !== this.session) return
     if (this.mixing) await this.act('dj', 'pause', { deck: from })
     this.mixing = false
   }
@@ -403,8 +496,11 @@ class DjStore {
   }
   private async beginMix(playlist_id: string, style: string, source_type?: SourceKind, as_profile?: string) {
     useOwnerMood(as_profile)
+    const session = this.aiSession
     const plan = await call<Plan>('dj.ai', 'start', { playlist_id, source_type, energy_style: vibeFor(style).id, as_profile, mood_skips: moodSkips() })
-    this.plan = typeof plan?.running === 'boolean' ? plan : await call<Plan>('dj.ai', 'plan')
+    const started = typeof plan?.running === 'boolean' ? plan : await call<Plan>('dj.ai', 'plan')
+    if (session !== this.aiSession) throw new Error('The DJ service stopped. Try starting the mix again.')
+    this.plan = started
     if (!this.plan.running || this.plan.manual) throw new Error('DJ AI didn’t start. Check that the playlist contains playable songs.')
     if (this.state?.manual) this.state = { ...this.state, manual: false }
     this.fetchSongs()

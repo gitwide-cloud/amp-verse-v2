@@ -35,7 +35,7 @@ export type DeckState = { song: string | null, stem_gains: Array<number>, playin
 /**
  * Issue 360 meters: loudness after the channel fader, 0 to 1.
  */
-level: number, };
+level: number, reconnecting: boolean, buffering: boolean, };
 export type SideSlot = { slot: number, };
 export type SideLoad = { slot: number, song: string, };
 export type SideCue = { slot: number, index: number, };
