@@ -1,14 +1,26 @@
-# Run after verifying the CI artifact digest. Only publish the returned path.
-# ./tools/sign-windows.ps1 -Installer <setup.exe> [-Thumbprint <certificate thumbprint>]
-[CmdletBinding()]
+# Use only after checking the CI archive digest and matching the checkout to the build.
+# Desktop: ./tools/sign-windows.ps1 -Installer <original Tauri installer>
+# Server:  ./tools/sign-windows.ps1 -ServerBinary <amp-server.exe> -ExpectedSha256 <payload hash>
+# Server mode requires the cached Tauri NSIS compiler and 7z on PATH.
+[CmdletBinding(DefaultParameterSetName='Desktop')]
 param(
-    [Parameter(Mandatory)][string]$Installer,
+    [Parameter(Mandatory,ParameterSetName='Desktop')][string]$Installer,
+    [Parameter(Mandatory,ParameterSetName='Server')][string]$ServerBinary,
+    [Parameter(Mandatory,ParameterSetName='Server')][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedSha256,
     [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$Thumbprint
 )
 $ErrorActionPreference = 'Stop'
-$file = Get-Item -LiteralPath $Installer
-if ($file.Name -notlike 'AMP Verse v2_*-setup.exe' -or $file.PSIsContainer) {
-    throw 'Expected the AMP Verse v2 NSIS installer.'
+$server = $PSCmdlet.ParameterSetName -eq 'Server'
+if ($server) {
+    $file = Get-Item -LiteralPath $ServerBinary
+    if ($file.PSIsContainer -or $file.Name -cne 'amp-server.exe') { throw 'Expected amp-server.exe.' }
+    if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne $ExpectedSha256) { throw 'Server input mismatch.' }
+} else {
+    $file = Get-Item -LiteralPath $Installer
+    if ($file.Name -notlike 'AMP Verse v2_*-setup.exe' -or $file.PSIsContainer) {
+        throw 'Expected the AMP Verse v2 NSIS installer.'
+    }
+    $ExpectedSha256 = (Get-FileHash -LiteralPath $file.FullName).Hash
 }
 if ((Get-AuthenticodeSignature -LiteralPath $file.FullName).Status -ne 'NotSigned') {
     throw 'Expected an unsigned input.'
@@ -29,13 +41,7 @@ $cert = $certs[0]
 $store = @()
 if ($cert.PSParentPath -like '*LocalMachine\My') { $store = @('/sm') }
 
-$dir = Join-Path $file.DirectoryName 'signed'
-$dest = Join-Path $dir $file.Name
-if (Test-Path -LiteralPath $dest) { throw 'Signed output already exists.' }
-[void][IO.Directory]::CreateDirectory($dir)
-$stage = Join-Path $dir ([guid]::NewGuid().ToString() + '.tmp.exe')
-[IO.File]::Copy($file.FullName, $stage)
-try {
+function Protect-AmpExecutable([string]$stage) {
     & $tool.FullName sign /q @store /sha1 $cert.Thumbprint /fd SHA256 /tr https://timestamp.digicert.com /td SHA256 $stage
     if ($LASTEXITCODE -ne 0) { throw 'Signing or timestamping failed.' }
     & $tool.FullName verify /q /pa /tw $stage
@@ -45,8 +51,57 @@ try {
         $sig.SignerCertificate.Thumbprint -ne $cert.Thumbprint) {
         throw 'Unexpected signer or missing trusted timestamp.'
     }
-    [IO.File]::Move($stage, $dest)
-    $dest
+}
+
+$dest = Join-Path $file.DirectoryName 'signed'
+if ($server) {
+    $root = Split-Path -Parent $PSScriptRoot
+    $version = (Select-String -LiteralPath "$root\hosts\server\Cargo.toml" -Pattern '^version = "([0-9a-zA-Z.+-]+)"$').Matches[0].Groups[1].Value
+    if (!$version) { throw 'Missing server version.' }
+    $nsis = Get-ChildItem "$env:LOCALAPPDATA\tauri\NSIS-*\makensis.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+    if (!$nsis) { throw 'Missing Tauri NSIS compiler.' }
+    $extractor = (Get-Command 7z.exe -CommandType Application -ErrorAction Stop).Source
+    $setupName = "AMP-Verse-Server-v$version-x64-setup.exe"
+    if (Test-Path -LiteralPath $dest) { throw 'Server signing requires a fresh staging folder.' }
+} elseif (Test-Path -LiteralPath (Join-Path $dest $file.Name)) {
+    throw 'Signed output already exists.'
+}
+
+$work = Join-Path $file.DirectoryName ([guid]::NewGuid().ToString('N'))
+$publish = Join-Path $work 'outputs'
+$null = New-Item -ItemType Directory -Path $publish
+$setup = $null
+$stage = Join-Path $publish $file.Name
+try {
+    [IO.File]::Copy($file.FullName, $stage)
+    if ((Get-FileHash -LiteralPath $stage).Hash -ne $ExpectedSha256) { throw 'Input changed before signing.' }
+    Protect-AmpExecutable $stage
+    if ($server) {
+        $setup = Join-Path $publish $setupName
+        & $nsis.FullName /V2 "/DVERSION=$version" "/DBINARY=$stage" "/DOUTPUT=$setup" "$root\hosts\server\windows.nsi" | Out-Null
+        if ($LASTEXITCODE -or !(Test-Path -LiteralPath $setup)) { throw 'Server packaging failed.' }
+        Protect-AmpExecutable $setup
+        & $extractor e $setup amp-server.exe "-o$work\check" -y | Out-Null
+        if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $stage).Hash -ne (Get-FileHash -LiteralPath "$work\check\amp-server.exe").Hash) {
+            throw 'Server installer payload mismatch.'
+        }
+        [IO.Directory]::Move($publish, $dest)
+        Join-Path $dest $file.Name
+        Join-Path $dest $setupName
+    } else {
+        $null = [IO.Directory]::CreateDirectory($dest)
+        $output = Join-Path $dest $file.Name
+        [IO.File]::Move($stage, $output)
+        $output
+    }
 } finally {
-    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage }
+    # Only remove known, private staging files. No recursive deletion.
+    foreach ($tmp in @($stage, "$work\check\amp-server.exe", $setup)) {
+        if ($tmp -and (Test-Path -LiteralPath $tmp -PathType Leaf)) {
+            Remove-Item -LiteralPath $tmp
+        }
+    }
+    foreach ($dir in @("$work\check", $publish, $work)) {
+        if ([IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir, $false) }
+    }
 }
