@@ -61,6 +61,7 @@
     return { deck: playingDeck, left: Math.max(0, left), width: Math.min(100 - Math.max(0, left), width) }
   })
   const mixLine = $derived.by(() => {
+    if (dj.state?.a.buffering || dj.state?.b.buffering) return 'Waiting for audio…'
     if (dj.state?.transitioning || dj.mixing) return 'Mixing…'
     if (!dj.auto) return dj.plan?.running ? 'You took over. DJ⚡Ai is waiting.' : 'You\'re mixing'
     if (!next || !playingDeck) return 'DJ⚡Ai is picking the next song'

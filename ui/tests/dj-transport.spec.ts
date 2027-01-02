@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 
 test('DJ decks keep transport, reference tempo and planned timing separate', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 830 })
-  const deck = { playing: false, seconds: 0, duration: 180, rate: 1, eq: [0, 0, 0], fader: 1, level: 0, stem_gains: [1, 1] }
+  const deck = { playing: false, reconnecting: false, buffering: false, seconds: 0, duration: 180, rate: 1, eq: [0, 0, 0], fader: 1, level: 0, stem_gains: [1, 1] }
   const state = {
     a: { ...deck, song: 'one', playing: true, seconds: 40, bpm: 120, level: 0.6 },
     b: { ...deck, song: 'two', bpm: 150 },
@@ -38,6 +38,22 @@ test('DJ decks keep transport, reference tempo and planned timing separate', asy
   await expect(page.getByText('B · CUED')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Play deck B' })).toBeVisible()
   await expect(level('A')).toHaveAttribute('aria-valuenow', '60')
+  state.a.reconnecting = true
+  publish()
+  const retry = page.getByText('Deck A · Reconnecting to the music server…')
+  await expect(retry).toBeVisible()
+  await expect(level('A')).toHaveAttribute('aria-valuenow', '60')
+  state.a.buffering = true
+  publish()
+  await expect(label('a')).toHaveText('BUFFERING')
+  await expect(level('A')).toHaveAttribute('aria-valuenow', '0')
+  await expect(page.getByRole('button', { name: 'Pause deck A' })).toBeVisible()
+  await expect(page.locator('[data-deck="a"] .ring.playing')).toHaveCount(0)
+  state.a.reconnecting = state.a.buffering = false
+  publish()
+  await expect(retry).toHaveCount(0)
+  await expect(page.locator('[data-deck="a"] .ring.playing')).toHaveCount(1)
+  expect(plays).toEqual([])
   Object.assign(state.b, { playing: true, seconds: 12, level: 0.75 })
   state.transitioning = true
   state.crossfader = 0.85

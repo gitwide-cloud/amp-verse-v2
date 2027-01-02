@@ -227,6 +227,7 @@ class DjStore {
       if (incoming && incoming.deck === deck && incoming.song === s.song) return 'CUED'
       return s.seconds > 0 ? 'PAUSED' : 'READY'
     }
+    if (s.buffering) return 'BUFFERING'
     const text = section(info, s.seconds, s.bpm ? s.bpm * s.rate : null) || 'PLAYING'
     return detail ? text : text.split(' · ')[0]
   }

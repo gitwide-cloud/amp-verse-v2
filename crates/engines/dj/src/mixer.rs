@@ -382,6 +382,10 @@ impl Voice {
         self.stretch = Stretch::default();
     }
     pub fn state(&self) -> DeckState {
+        let stream = self.audio.as_ref().and_then(|a| a.stream.as_ref());
+        // Retries can start while the deck still has playable PCM. Only a waiting
+        // transport is silent at its current position (see frame below).
+        let buffering = self.playing && stream.is_some_and(|s| s.waiting(self.pos as usize));
         let fx = self
             .effects
             .as_ref()
@@ -434,7 +438,9 @@ impl Voice {
             lofi_bits: fx.lofi_bits,
             lofi_hold_frames: fx.lofi_hold_frames,
             lofi_mix: fx.lofi_mix,
-            level: self.level(),
+            level: if buffering { 0. } else { self.level() },
+            reconnecting: stream.is_some_and(|s| s.reconnecting()),
+            buffering,
         }
     }
     /// Loudness just ahead of the playhead after the channel fader, 0 to 1, for the meters.

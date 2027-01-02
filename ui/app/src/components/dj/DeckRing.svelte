@@ -109,7 +109,7 @@
   }
 </script>
 
-<div data-part="jog" class={['ring', { small: size < 160, playing: s?.playing, held, loaded: !!songId }]}
+  <div data-part="jog" class={['ring', { small: size < 160, playing: s?.playing && !s.buffering, held, loaded: !!songId }]}
   role="slider" aria-label="{badge} vinyl" aria-valuemin={0} aria-valuemax={dur}
   aria-valuenow={at * dur} aria-valuetext={left} aria-disabled={!songId} tabindex={songId ? 0 : -1}
   onkeydown={nudge} style:--c="var(--amp-deck-{deck})" style:--on="var(--amp-on-deck-{deck})" style:--size="{size}px" onpointerdown={grab}>

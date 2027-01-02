@@ -219,6 +219,8 @@ pub struct DeckState {
     pub lofi_mix: f32,
     /// Issue 360 meters: loudness after the channel fader, 0 to 1.
     pub level: f32,
+    pub reconnecting: bool,
+    pub buffering: bool,
 }
 /// Pro decks 3 to 6 (issue 360). They play into the mix after the crossfader, each with its own
 /// fader; DJ⚡Ai never touches them. Move one into deck A or B to have it mixed.

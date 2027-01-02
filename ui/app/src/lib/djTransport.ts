@@ -8,15 +8,16 @@ function gain(cross: number, deck: Deck) {
 }
 
 export function mixLevel(state: State | null, deck: Deck) {
-  return state?.[deck].playing ? (state[deck].level ?? 0) * gain(state.crossfader, deck) : 0
+  return state?.[deck].playing && !state[deck].buffering ? (state[deck].level ?? 0) * gain(state.crossfader, deck) : 0
 }
 
 // A stable reference for BPM and matching. Don't switch between tracks on individual drum hits.
 export function referenceDeck(state: State | null): Deck | undefined {
   if (!state) return
   const { a, b, crossfader } = state
-  if (a.playing !== b.playing) return a.playing ? 'a' : 'b'
-  if (!a.playing) return
+  const activeA = a.playing && !a.buffering, activeB = b.playing && !b.buffering
+  if (activeA !== activeB) return activeA ? 'a' : 'b'
+  if (!activeA) return
   const delta = a.fader * gain(crossfader, 'a') - b.fader * gain(crossfader, 'b')
   if (Math.abs(delta) > 1e-6) return delta > 0 ? 'a' : 'b'
 }
