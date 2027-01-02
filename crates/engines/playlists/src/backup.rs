@@ -21,7 +21,7 @@ async fn detail(ctx: &Ctx, roots: &[Folder], id: &str, audience: Option<bool>) -
     }
     indexed(ctx, roots.to_vec(), "get".into(), params, audience).await
 }
-pub(super) async fn snapshot(ctx: &Ctx, roots: Vec<Folder>) -> Result<Value> {
+pub(super) async fn snapshot(ctx: &Ctx, roots: Vec<Folder>, source: Option<&str>) -> Result<Value> {
     let local = roots.clone();
     let mut summaries = tokio::task::spawn_blocking(move || list(&local))
         .await
@@ -55,6 +55,31 @@ pub(super) async fn snapshot(ctx: &Ctx, roots: Vec<Folder>) -> Result<Value> {
         } else {
             "private"
         };
+        // Project visibility against live IDs before restoring device-scoped backup IDs.
+        if let Some(source) = source
+            && item.id.starts_with("crate:source-")
+            && let Some(rows) = ctx.settings().get()["source_lists"][&item.id]["rows"].as_array()
+            && rows.len() <= 1000
+        {
+            let aliases = ask(
+                ctx,
+                "library",
+                "source_matches",
+                json!({"relink":rows,"backup_source":source}),
+            )
+            .await?;
+            for songs in [&mut data["song_ids"], &mut visible] {
+                for song in songs.as_array_mut().into_iter().flatten() {
+                    if let Some(old) = song
+                        .as_str()
+                        .and_then(|id| aliases.get(id))
+                        .and_then(Value::as_str)
+                    {
+                        *song = json!(old);
+                    }
+                }
+            }
+        }
         let row = json!({"id":item.id,"name":item.name,"kind":item.kind,"visibility":visibility,
             "options":data["options"].take(),"song_ids":data["song_ids"].take(),"public_song_ids":visible,
             "filters":data["filters"].take(),"crate":if item.kind=="crate"{data["crate"].take()}else{Value::Null}});

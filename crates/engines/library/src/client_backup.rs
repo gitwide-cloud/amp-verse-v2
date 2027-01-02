@@ -217,6 +217,42 @@ fn receipt(db: &Connection, source: &str, row: &Value) -> Result<Option<(Value, 
         .map(|(s, b)| Ok((serde_json::from_str(&s).map_err(|_| failed())?, b)))
         .transpose()
 }
+pub(super) fn aliases(
+    index: &Index,
+    path: &Path,
+    source: &str,
+    links: Value,
+) -> Result<Value, ApiError> {
+    let mut result = json!({});
+    let links = links.as_object().ok_or_else(bad)?;
+    if links.is_empty() || !path.try_exists().map_err(|_| failed())? {
+        return Ok(result);
+    }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_| failed())?;
+    for (old, current) in links {
+        let Some(id) = current.as_str() else { continue };
+        let loc = &index.locations[index.lookup(id)?];
+        if loc.modified.is_none() || loc.size == 0 {
+            continue;
+        }
+        let revision = stamp(loc);
+        let Some((r, true)) = receipt(&db, source, &json!({"id":old,"stamp":revision}))? else {
+            continue;
+        };
+        if r["exact"] == false
+            || receipt(&db, source, &json!({"id":id,"stamp":revision}))?.is_some()
+        {
+            continue;
+        }
+        result[id] = if result.get(id).is_none() {
+            json!(old)
+        } else {
+            Value::Null
+        };
+    }
+    Ok(result)
+}
 fn save(db: &Connection, source: &str, row: &Value, r: &Value, done: bool) -> Result<(), ApiError> {
     db.execute(
         "INSERT OR REPLACE INTO receipts VALUES (?,?,?,?,?)",
@@ -457,6 +493,38 @@ mod tests {
         assert!(selected(&settings, &source, "s"));
         assert!(!selected(&settings, &"b".repeat(64), "s"));
         assert!(!selected(&settings, &source, "other"));
+    }
+    #[test]
+    fn backup_alias_requires_unique_completed_receipt_for_current_revision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("db");
+        let db = open(&file).unwrap();
+        let mut index = Index::default();
+        index.locations.push(Location {
+            art: None,
+            folder: tmp.path().into(),
+            root: tmp.path().into(),
+            relative: "a.wav".into(),
+            id: "new".into(),
+            size: 10,
+            modified: Some(std::time::UNIX_EPOCH),
+        });
+        index.ids.insert("new".into(), 0);
+        let row = |id: &str| json!({"id":id,"stamp":stamp(&index.locations[0])});
+        let r = json!({"song_id":"s"});
+        let resolve = |source| aliases(&index, &file, source, json!({"old":"new"})).unwrap();
+        save(&db, "peer", &row("old"), &r, false).unwrap();
+        assert_eq!(resolve("peer"), json!({}));
+        save(&db, "peer", &row("old"), &r, true).unwrap();
+        assert_eq!(resolve("peer"), json!({"new":"old"}));
+        assert_eq!(resolve("other"), json!({}));
+        save(&db, "peer", &row("second"), &r, true).unwrap();
+        assert!(
+            aliases(&index, &file, "peer", json!({"old":"new","second":"new"})).unwrap()["new"]
+                .is_null()
+        );
+        save(&db, "peer", &row("new"), &r, true).unwrap();
+        assert_eq!(resolve("peer"), json!({}));
     }
     #[test]
     fn receipts_are_scoped_to_server_and_file_revision() {

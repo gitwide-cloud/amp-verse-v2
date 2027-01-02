@@ -683,6 +683,29 @@ async fn paired_lan_controls_require_target_consent_and_keep_dj_optional() {
 }
 
 #[tokio::test]
+async fn only_server_worker_may_retry_the_local_handshake() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = std::sync::Arc::new(FakeCore::default())
+        .ctx("server".parse().unwrap(), dir.path().to_owned());
+    let mut client = Server::new(false);
+    client.handshake_ok = true;
+    let renew = |caller: &str| Request {
+        id: 1,
+        engine: "server".parse().unwrap(),
+        method: "renew_access".into(),
+        params: json!({}),
+        origin: Origin::Engine {
+            engine: caller.parse().unwrap(),
+        },
+    };
+    assert!(client.run(&ctx, renew("remote")).await.is_err());
+    assert!(client.handshake_ok);
+    // Only a dispatched renewal can observe that this peer is no longer available.
+    assert!(client.run(&ctx, renew("server")).await.is_err());
+    assert!(!client.handshake_ok);
+}
+
+#[tokio::test]
 async fn catalog_source_follows_the_pin_and_rejects_stale_fetches() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = std::sync::Arc::new(FakeCore::default())

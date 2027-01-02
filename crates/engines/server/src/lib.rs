@@ -362,10 +362,12 @@ impl Server {
         {
             return self.analysis_request(ctx, p, m).await;
         }
-        if !matches!(r.origin, Origin::LocalUi) {
-            return Err(denied());
+        if matches!(r.origin, Origin::LocalUi)
+            || (!self.host && m == "renew_access" && caller == "server")
+        {
+            return self.local_control(ctx, m, p).await;
         }
-        self.local_control(ctx, m, p).await
+        Err(denied())
     }
 }
 #[async_trait::async_trait]

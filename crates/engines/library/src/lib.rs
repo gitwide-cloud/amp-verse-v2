@@ -500,7 +500,16 @@ impl LibraryEngine {
             && matches!(&req.origin,Origin::Engine{engine} if engine.as_str()=="playlists")
         {
             if let Some(rows) = req.params.get("relink") {
-                return self.source_relinks(rows);
+                let links = self.source_relinks(rows)?;
+                if let Some(source) = req.params["backup_source"].as_str() {
+                    return client_backup::aliases(
+                        &self.index,
+                        &ctx.data_dir().join("client-backup.sqlite3"),
+                        source,
+                        links,
+                    );
+                }
+                return Ok(links);
             }
             let mut matches = self.source_matches(ctx, &req.params)?;
             inbox::server_versions(ctx, &req.params["rows"], &mut matches).await;

@@ -1055,7 +1055,7 @@ async fn dispatch_inner(engine: Playlists, mut req: Request, ctx: &Ctx) -> Resul
         .await
         .map_err(|_| failed())??;
     if req.method == "backup_snapshot" {
-        return backup::snapshot(ctx, roots).await;
+        return backup::snapshot(ctx, roots, req.params["source"].as_str()).await;
     }
     let audience = match &req.origin {
         Origin::Addon { id }
