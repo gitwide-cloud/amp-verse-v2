@@ -7,7 +7,7 @@ test('ICQ lists profiles, answers a request, and shows parental controls only wh
     { id: 'k', name: 'Kenny', color: '#3ddc84', visibility: 'private', devices: [{ id: 'd2', name: "Kenny's phone" }], child: true, parents: ['p'], max_rating: 'teen', has_password: true, can_view: true, why: 'parent', manage: true },
     { id: 'w', name: 'Wife', color: '#a78bfa', visibility: 'public', devices: [], can_view: true, why: 'household' },
   ]
-  let requests = [{ request: 'r1', from_profile: 'w', from_name: 'Wife', kind: 'playlist', name: 'Edm' }]
+  const requests = [{ request: 'r1', status: 'pending', from_profile: 'w', from_name: 'Wife', kind: 'playlist', name: 'Edm' }]
   const asked: Record<string, unknown> = {}
   await page.routeWebSocket(/\/api$/, ws => {
     const server = ws.connectToServer()
@@ -17,9 +17,9 @@ test('ICQ lists profiles, answers a request, and shows parental controls only wh
       if (r.method === 'icq' && r.params.op === 'directory') return reply({ enabled: false, host: true, me: profiles[0], profiles })
       if (r.kind !== 'request' || r.engine !== 'icq') return server.send(m)
       if (r.method === 'profiles') return reply(profiles)
-      if (r.method === 'requests') return reply(requests)
+      if (r.method === 'requests') return reply(r.params.status === 'all' ? requests : requests.filter(item => item.status === 'pending'))
       if (r.method === 'profile_answer_link') { asked.link = r.params; profiles[0].link_requests = []; return reply(null) }
-      if (r.method === 'share_grant') { asked.grant = r.params; requests = []; return reply(null) }
+      if (r.method === 'share_grant') { asked.grant = r.params; requests[0].status = 'allowed'; return reply(null) }
       if (r.method === 'profile_set_limits') { asked.limits = r.params; profiles[1].max_rating = r.params.max_rating; return reply(null) }
       server.send(m)
     })
@@ -33,6 +33,9 @@ test('ICQ lists profiles, answers a request, and shows parental controls only wh
   await req.getByRole('button', { name: 'Allow' }).click()
   expect(asked.grant).toEqual({ request: 'r1' })
   await expect(page.getByText('Wife requested Edm')).toHaveCount(0)
+
+  await page.getByText('Approved access (1)').click()
+  await expect(page.getByText('Wife can access Edm (playlist)')).toBeVisible()
 
   const list = page.locator('.split')
   await expect(list.getByText('THIS DEVICE', { exact: true })).toBeVisible()
