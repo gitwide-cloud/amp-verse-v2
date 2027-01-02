@@ -34,7 +34,12 @@ test('Updates keeps the action in place through slow, interrupted and resumed tr
   const action = region.getByRole('button', { name: 'Download and install' })
   const meter = region.getByRole('progressbar')
   await expect(action).toBeVisible()
-  await action.scrollIntoViewIfNeeded()
+  // Playwright can center the target on a pointer retry. Settle fonts and scroll
+  // before measuring so both exact viewport rectangles use the same origin.
+  await action.evaluate(async button => {
+    await document.fonts.ready
+    button.scrollIntoView({ block: 'center', behavior: 'instant' })
+  })
   const box = await action.boundingBox()
   await action.dblclick()
   await expect(meter).toHaveAttribute('aria-valuenow', '0')
