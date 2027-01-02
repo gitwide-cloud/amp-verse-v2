@@ -126,7 +126,9 @@ test('ICQ desktop album links', async ({ page }) => {
 })
 
 test('ICQ keeps Copy available when a shared list has no playable songs', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
   const calls = await fixture(page, false, 1, true)
+  await page.getByRole('button', { name: 'Enable ICQ' }).click()
   await page.getByRole('button', { name: 'View profile for Jade' }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByText('Night drive').click()
