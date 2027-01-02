@@ -840,12 +840,23 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
                 .iter_mut()
                 .find(|i| i["kind"] == kind && i["id"] == p["id"])
                 .ok_or_else(bad)?;
-            item["override"] = p["visibility"].clone();
-            item["visibility"] = if p["visibility"].is_null() {
-                default
-            } else {
+            // Snapshot registration keeps the Library choice in original.
+            // Clearing the ICQ override must agree with the next registration.
+            let level = if !p["visibility"].is_null() {
                 p["visibility"].clone()
+            } else if item["device"].is_string() {
+                visibility(&item["original"])?;
+                item["original"].clone()
+            } else {
+                default
             };
+            item["override"] = p["visibility"].clone();
+            item["visibility"] = level.clone();
+            if level != "unlisted"
+                && let Some(requests) = r.get_mut("share_requests").and_then(Value::as_array_mut)
+            {
+                requests.retain(|request| request["kind"] != kind || request["id"] != p["id"]);
+            }
         }
         "profile_set_role" if matches!(p["role"].as_str(), Some("admin" | "user")) => {
             r["child"] = json!(false);
@@ -955,6 +966,75 @@ fn apply(ctx: &Ctx, g: &mut access::Guard, c: &Value, rows: &mut Vec<Value>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clearing_item_override_uses_latest_device_visibility_without_reopening_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx =
+            std::sync::Arc::new(FakeCore::default()).ctx("icq".parse().unwrap(), dir.path().into());
+        let mut profiles = vec![
+            json!({"id":"a","visibility":"public","devices":[{"id":"phone"}]}),
+            json!({"id":"b","visibility":"public","devices":[{"id":"other"}]}),
+        ];
+        let mut send = |device: &str, method: &str, params: Value| {
+            apply(
+                &ctx,
+                &mut access::Guard::default(),
+                &json!({"method":method,"device":device,"params":params}),
+                &mut profiles,
+            )
+        };
+        let snapshot = |level: &str| {
+            json!({"device":"phone","snapshot":[
+                {"id":"phone:mix","device":"phone","kind":"playlist","name":"Mix","visibility":level},
+                {"id":"phone:set","device":"phone","kind":"crate","name":"Set","visibility":"public"}
+            ]})
+        };
+        let change = |level: Value| json!({"kind":"playlist","id":"phone:mix","visibility":level});
+        let query = json!({"from_profile":"a"});
+        send("phone", "share_register", snapshot("unlisted")).unwrap();
+        send("phone", "profile_item_visibility", change(json!("private"))).unwrap();
+        send("phone", "share_register", snapshot("public")).unwrap();
+        assert_eq!(
+            send("other", "share_items", query.clone())
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let mut forged = change(Value::Null);
+        forged["profile"] = json!("a");
+        assert!(send("other", "profile_item_visibility", forged).is_err());
+        send("phone", "profile_item_visibility", change(Value::Null)).unwrap();
+        assert_eq!(
+            send("other", "share_items", query.clone()).unwrap()[0]["visibility"],
+            "public"
+        );
+        send("phone", "share_register", snapshot("unlisted")).unwrap();
+        let request = send(
+            "other",
+            "share_request",
+            json!({"from_profile":"a","id":"phone:mix","kind":"playlist"}),
+        )
+        .unwrap();
+        send(
+            "phone",
+            "share_grant",
+            json!({"request":request["request"]}),
+        )
+        .unwrap();
+        send("phone", "profile_item_visibility", change(json!("private"))).unwrap();
+        send("phone", "profile_item_visibility", change(Value::Null)).unwrap();
+        let list = send("other", "share_items", query.clone()).unwrap();
+        assert_eq!(
+            list[0],
+            json!({"id":"phone:mix","kind":"playlist","name":"Mix","requested":false})
+        );
+        assert_eq!(list[1]["visibility"], "public");
+        send("phone", "share_register", snapshot("unlisted")).unwrap();
+        assert_eq!(send("other", "share_items", query).unwrap(), list);
+    }
+
     #[tokio::test]
     async fn installer_owns_roles_across_restart_and_host_changes() {
         let dir = tempfile::tempdir().unwrap();

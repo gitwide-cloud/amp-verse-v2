@@ -1385,6 +1385,12 @@ impl Player {
             "pause" => {
                 if m.status == Status::Playing {
                     m.status = Status::Paused
+                } else if let Some((_, next)) = m.stream_boundary() {
+                    // A queued advance must not reopen audio after an explicit pause.
+                    // Keep the successor selected so Play starts it at frame zero.
+                    m.reset();
+                    m.index = next;
+                    m.status = Status::Paused;
                 }
             }
             "stop" => m.reset(),

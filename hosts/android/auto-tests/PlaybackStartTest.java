@@ -15,6 +15,10 @@ public final class PlaybackStartTest {
         assert "buffering".equals(PlaybackStart.sessionState("stopped", true));
         assert "stopped".equals(PlaybackStart.sessionState("stopped", false));
         assert "paused".equals(PlaybackStart.sessionState("paused", true));
+        assert PlaybackStart.canPause(PlaybackStart.sessionState("stopped", true));
+        assert PlaybackStart.canPause("playing");
+        assert !PlaybackStart.canPause("paused");
+        assert !PlaybackStart.canPause("stopped");
         PlaybackStart start = new PlaybackStart();
         assert !start.awaitPlayback("stopped");
         start.begin();

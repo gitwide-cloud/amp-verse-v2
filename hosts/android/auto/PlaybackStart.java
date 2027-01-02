@@ -17,6 +17,10 @@ final class PlaybackStart {
         return advancingStream ? 65000L : 5000L;
     }
 
+    static boolean canPause(String state) {
+        return "playing".equals(state) || "buffering".equals(state);
+    }
+
     static String sessionState(String state, boolean advancingStream) {
         return "stopped".equals(state) && advancingStream ? "buffering" : state;
     }
