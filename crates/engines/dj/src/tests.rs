@@ -186,6 +186,88 @@ fn request(ai: bool, method: &str, params: Value) -> Request {
     }
 }
 #[tokio::test]
+async fn media_pause_freezes_scheduled_and_running_handoffs_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(FakeCore::default());
+    let ctx = core.ctx("dj".parse().unwrap(), dir.path().into());
+    for incoming in [1, 0] {
+        let mut dj = Dj::default();
+        let from = 1 - incoming;
+        {
+            let mut m = dj.mixer.lock().unwrap();
+            m.manual = false;
+            m.decks[0].load(tone(0));
+            m.decks[1].load(tone(1));
+            m.decks[from].playing = true;
+            m.cross = if from == 0 { -1. } else { 1. };
+            m.schedule(
+                Transition {
+                    deck: if incoming == 1 { Deck::B } else { Deck::A },
+                    at_seconds: 0.25,
+                    duration: 0.25,
+                    cue_seconds: 0.,
+                    filter: Default::default(),
+                },
+                "",
+            )
+            .unwrap();
+        }
+        for blending in [false, true] {
+            let before = dj.mixer.lock().unwrap().state();
+            assert_eq!(before.transitioning, blending);
+            assert_eq!(before.scheduled, !blending);
+            for _ in 0..2 {
+                dj.run(
+                    request(false, "media_transport", json!({"action":"pause"})),
+                    &ctx,
+                )
+                .await
+                .unwrap();
+            }
+            {
+                let mut m = dj.mixer.lock().unwrap();
+                let mut silence = vec![1.; 2 * 30000];
+                m.render(&mut silence);
+                assert!(silence.iter().all(|&sample| sample == 0.));
+                let after = m.state();
+                assert!(!after.a.playing && !after.b.playing);
+                assert_eq!(after.crossfader, before.crossfader);
+                assert_eq!(after.a.seconds, before.a.seconds);
+                assert_eq!(after.b.seconds, before.b.seconds);
+                assert_eq!(after.transitioning, before.transitioning);
+                assert_eq!(after.scheduled, before.scheduled);
+            }
+            let err = dj
+                .run(request(true, "state", json!({})), &ctx)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Busy);
+            dj.run(
+                request(false, "media_transport", json!({"action":"play"})),
+                &ctx,
+            )
+            .await
+            .unwrap();
+            let mut m = dj.mixer.lock().unwrap();
+            assert!(m.decks[from].playing);
+            assert_eq!(m.decks[incoming].playing, blending);
+            m.render(&mut vec![0.; 2 * 18000]);
+        }
+        let mut m = dj.mixer.lock().unwrap();
+        assert!(!m.decks[from].playing && m.decks[incoming].playing);
+        let mut out = [0.; 480];
+        m.render(&mut out);
+        assert!(
+            out.as_chunks::<2>()
+                .0
+                .iter()
+                .any(|p| p[incoming].abs() > 0.1)
+        );
+        assert!(out.as_chunks::<2>().0.iter().all(|p| p[from].abs() < 1e-5));
+    }
+}
+
+#[tokio::test]
 async fn paired_song_uses_extensionless_offline_copy_and_keeps_its_id() {
     let dir = tempfile::tempdir().unwrap();
     let core = Arc::new(FakeCore::default());

@@ -103,7 +103,7 @@
   const pro = $derived(dj.prefs.view === 'pro')
   // Issue 360: Pro always has decks 3–6 beside A and B (desktop only).
   const six = $derived(pro && !narrow && dj.prefs.six)
-  const master = $derived(dj.state ? (['a', 'b'] as const).find(d => dj.state![d].playing) : undefined)
+  const master = $derived(dj.reference)
   const bpm = $derived(master && dj.state![master].bpm ? (dj.state![master].bpm! * dj.state![master].rate).toFixed(1) : '–')
   const styleName = $derived(vibeFor(dj.prefs.style).name)
 

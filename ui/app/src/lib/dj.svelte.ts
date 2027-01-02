@@ -3,6 +3,8 @@
 // Faders send at most every 40 ms; while a control is being moved, its value isn't overwritten by
 // announcements for half a second, so it doesn't jump back under the finger.
 import type { Deck, DeckState, SideState, State } from '@amp/api/dj'
+import { onConnection } from '@amp/api'
+import { mixLevel, referenceDeck } from './djTransport'
 import type { Plan, SongRequest } from '@amp/api/dj-ai'
 import type { Song } from '@amp/api/library'
 import { call, listen, EngineError } from './engine'
@@ -57,6 +59,8 @@ function songInfo(s: Song): SongInfo {
 
 class DjStore {
   state: State | null = $state(null)
+  // Keep the last engine snapshot separate from pending slider positions.
+  private measured = $state.raw({ reference: referenceDeck(null), a: 0, b: 0 })
   plan: Plan | null = $state(null)
   requests: SongRequest[] = $state([])
   songs: Record<string, SongInfo> = $state({})
@@ -101,11 +105,16 @@ class DjStore {
   /** Call from the DJ screen's onMount; returns the cleanup. */
   start(): () => void {
     if (this.users++ === 0) {
-      this.load()
+      let disconnected = false
+      this.stops.push(onConnection(up => {
+        if (up && disconnected) void this.load()
+        disconnected = !up
+      }))
       if (this.sampleVolume !== 1) void call("dj", "sample_volume", { value: this.sampleVolume }).catch(() => {})
       this.stops.push(listen(['dj.decks'], a => this.apply(a.data as State)))
       this.stops.push(listen(['dj.ai.plan'], a => { this.plan = a.data as Plan; this.fetchSongs() }))
       this.stops.push(listen(['dj.ai.requests'], () => this.loadRequests()))
+      void this.load()
     }
     return () => {
       if (--this.users > 0) return
@@ -115,7 +124,9 @@ class DjStore {
 
   async load() {
     try {
-      this.apply(await call<State>('dj', 'state'))
+      const previous = this.state
+      const snapshot = await call<State>('dj', 'state')
+      if (this.state === previous) this.apply(snapshot)
       this.status = 'ready'
     } catch (e) {
       if (e instanceof EngineError && e.missing) this.status = 'missing'
@@ -124,7 +135,9 @@ class DjStore {
     }
     call<string[]>('dj', 'filters').then(f => (this.filters = f)).catch(() => {})
     try {
-      this.plan = await call<Plan>('dj.ai', 'plan')
+      const previous = this.plan
+      const plan = await call<Plan>('dj.ai', 'plan')
+      if (this.plan === previous) this.plan = plan
       await this.loadRequests()
       this.fetchSongs()
     } catch (e) {
@@ -139,6 +152,8 @@ class DjStore {
 
   private apply(next: State) {
     const now = performance.now()
+    this.measured = { reference: referenceDeck(next), a: mixLevel(next, 'a'), b: mixLevel(next, 'b') }
+    if (next.transitioning) this.held.delete('cross')
     for (const [key, h] of this.held) {
       if (h.until < now) { this.held.delete(key); continue }
       write(next, key, h.value)
@@ -199,6 +214,22 @@ class DjStore {
   }
 
   deck(d: Deck): DeckState | null { return this.state?.[d] ?? null }
+  get reference() { return this.measured.reference }
+  mixLevel(deck: Deck) { return this.measured[deck] }
+
+  deckLabel(deck: Deck, detail = false) {
+    const s = this.deck(deck)
+    if (!s?.song) return 'EMPTY'
+    const info = this.songs[s.song]
+    if (!s.playing) {
+      if (s.duration > 0 && s.seconds >= s.duration) return 'ENDED'
+      const incoming = this.auto && this.plan?.next[0]
+      if (incoming && incoming.deck === deck && incoming.song === s.song) return 'CUED'
+      return s.seconds > 0 ? 'PAUSED' : 'READY'
+    }
+    const text = section(info, s.seconds, s.bpm ? s.bpm * s.rate : null) || 'PLAYING'
+    return detail ? text : text.split(' · ')[0]
+  }
 
   // Decks
   load_(deck: Deck, song: string) { return this.act('dj', 'load', { deck, song }) }
@@ -361,7 +392,7 @@ class DjStore {
   /** "Mix now" while you mix: start the other deck and move the crossfader over 8 seconds. */
   async manualMix() {
     const s = this.state; if (!s || this.mixing) return
-    const from: Deck = s.crossfader <= 0 ? 'a' : 'b'
+    const from = this.reference ?? (s.crossfader <= 0 ? 'a' : 'b')
     const to: Deck = from === 'a' ? 'b' : 'a'
     if (!s[to].song) { this.say(`Load a song on deck ${to.toUpperCase()} first.`); return }
     if (!s[to].playing && !(await this.act('dj', 'play', { deck: to }))) return

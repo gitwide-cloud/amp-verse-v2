@@ -1,7 +1,7 @@
 <script lang="ts">
   // The mockup's big deck ring: played part in the deck colour, the rest split into the song's
   // sections (from its cues), the time left in the middle and where you are in the song.
-  import { dj, section, time } from '../../lib/dj.svelte'
+  import { dj, time } from '../../lib/dj.svelte'
   import { spectrum } from '../../lib/sections'
   import { call } from '../../lib/engine'
   interface Props { deck: 'a' | 'b', badge: string, size?: number }
@@ -33,7 +33,7 @@
     return `conic-gradient(${stops.join(', ')})`
   })
   const left = $derived(dur ? `−${time(Math.max(0, dur - (s?.seconds ?? 0)))}` : '–:––')
-  const where = $derived(s?.song ? (s.playing ? section(info, s.seconds, s.bpm ? s.bpm * s.rate : null) : `${section(info, s.seconds, null).split(' · ')[0] || 'READY'} · cued`) : 'EMPTY')
+  const where = $derived(dj.deckLabel(deck, true))
 
   let held = $state(false)
   let turn = $state(0)

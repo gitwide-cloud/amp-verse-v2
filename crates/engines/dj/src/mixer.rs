@@ -576,6 +576,8 @@ struct Fade {
     elapsed: usize,
 }
 pub struct Mixer {
+    /// Saved transport flags while Android media controls own the pause.
+    pub media_paused: Option<Vec<bool>>,
     pub decks: [Voice; 2],
     pub cross: f32,
     pub manual: bool,
@@ -592,6 +594,7 @@ pub struct Mixer {
 impl Default for Mixer {
     fn default() -> Self {
         Self {
+            media_paused: None,
             decks: Default::default(),
             pads: Default::default(),
             side: Default::default(),
@@ -764,6 +767,12 @@ impl Mixer {
         }
     }
     pub fn render(&mut self, buf: &mut [f32]) {
+        // A stopped outgoing voice normally triggers the next deck immediately.
+        // A media pause freezes the entire mix, including any pending handoff.
+        if self.media_paused.is_some() {
+            buf.fill(0.);
+            return;
+        }
         // Recover if the client disappears with a finger down.
         for deck in &mut self.decks {
             if deck
