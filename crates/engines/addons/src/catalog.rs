@@ -420,20 +420,23 @@ impl Catalog {
             return Err(MISMATCH);
         }
         let total = response.content_length().filter(|n| *n > 0);
-        let mut last = 0;
+        let mut last = std::time::Instant::now();
         let mut download = Download::new()?;
         while let Some(chunk) = response.chunk().await.map_err(|_| OFFLINE)? {
             download.append(&chunk)?;
-            if let (Some(ctx), Some(size)) = (ctx, total) {
-                let pct = (100 * download.size / size).min(99);
-                if pct > last {
-                    progress(ctx, id, "download", pct);
-                    last = pct;
-                }
+            if let Some(ctx) = ctx
+                && (download.size == chunk.len() as u64
+                    || last.elapsed() >= Duration::from_millis(80)
+                    || total == Some(download.size))
+            {
+                let pct = total.map(|size| (100 * download.size / size).min(100));
+                ctx.announce("addons.progress", serde_json::json!({
+                    "id":id, "stage":"download", "pct":pct, "received":download.size, "total":total
+                }));
+                last = std::time::Instant::now();
             }
         }
         if let Some(ctx) = ctx {
-            progress(ctx, id, "download", 100);
             progress(ctx, id, "verify", 0);
         }
         let file = download.finish(&asset.sha256)?;

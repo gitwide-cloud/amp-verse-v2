@@ -15,6 +15,7 @@ use amp_engine_sdk::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use ts_rs::TS;
@@ -228,7 +229,13 @@ fn addon_asset(releases: &[release::Release], id: &str) -> Result<Update, ApiErr
 }
 pub async fn android_addon(ctx: &Ctx, id: &str) -> Result<Installer, ApiError> {
     let update = addon_asset(&releases().await?, id)?;
-    download(ctx, update).await
+    download(ctx, update, &|stage, received, total| {
+        ctx.announce(
+            "addons.progress",
+            json!({"id":id,"stage":stage,"received":received,"total":total}),
+        );
+    })
+    .await
 }
 
 pub struct Installer {
@@ -278,8 +285,24 @@ impl Installer {
         Ok(())
     }
 }
-async fn download(ctx: &Ctx, update: Update) -> Result<Installer, ApiError> {
-    let mut response = get(&format!("{BASE}/{}/{}", update.tag, update.name), 300).await?;
+type Report<'a> = dyn Fn(&str, u64, Option<u64>) + Sync + 'a;
+
+async fn download(ctx: &Ctx, update: Update, report: &Report<'_>) -> Result<Installer, ApiError> {
+    let response = get(&format!("{BASE}/{}/{}", update.tag, update.name), 300).await?;
+    receive(ctx, update, response, report).await
+}
+
+async fn receive(
+    ctx: &Ctx,
+    update: Update,
+    mut response: reqwest::Response,
+    report: &Report<'_>,
+) -> Result<Installer, ApiError> {
+    let total = response.content_length();
+    if total.is_some_and(|n| n != update.size) {
+        return Err(mismatch());
+    }
+    report("download", 0, total);
     let dir = ctx.data_dir().join("downloads");
     tokio::fs::create_dir_all(&dir).await.map_err(disk)?;
     let (file, path) = tempfile::Builder::new()
@@ -294,31 +317,39 @@ async fn download(ctx: &Ctx, update: Update) -> Result<Installer, ApiError> {
         .into_parts();
     let mut file = tokio::fs::File::from_std(file);
     let mut received = 0;
-    let mut previous = 0;
+    let mut previous = std::time::Instant::now();
     while let Some(bytes) = response.chunk().await.map_err(network)? {
         received += bytes.len() as u64;
         if received > update.size {
             return Err(mismatch());
         }
         file.write_all(&bytes).await.map_err(disk)?;
-        let pct = 100 * received / update.size;
-        if pct != previous {
-            ctx.announce("updater.progress", json!({"tag":update.tag,"pct":pct}));
-            previous = pct;
+        if received == bytes.len() as u64
+            || previous.elapsed() >= Duration::from_millis(80)
+            || received == update.size
+        {
+            report("download", received, total);
+            previous = std::time::Instant::now();
         }
     }
     file.flush().await.map_err(disk)?;
     drop(file);
+    report("verify", received, total);
     let installer = Installer { file: path, update };
     installer.verify()?;
+    report("install", received, total);
     Ok(installer)
 }
+
+type Handoff = dyn Fn(Installer) -> Result<(), ApiError> + Send + Sync;
 
 pub struct Updater {
     installed: &'static str,
     edition: Edition,
     available: Option<Update>,
-    handoff: Box<dyn Fn(Installer) -> Result<(), ApiError> + Send + Sync>,
+    handoff: Arc<Handoff>,
+    progress: Arc<Mutex<Value>>,
+    transfer: Option<tokio::task::JoinHandle<()>>,
 }
 impl Updater {
     pub fn new(
@@ -330,7 +361,9 @@ impl Updater {
             installed,
             edition: lite.into(),
             available: None,
-            handoff: Box::new(handoff),
+            handoff: Arc::new(handoff),
+            progress: Default::default(),
+            transfer: None,
         }
     }
     pub fn server(
@@ -350,9 +383,16 @@ impl Updater {
             "stable"
         };
         let channel = settings["channel"].as_str().unwrap_or(default);
+        let progress = self.progress.lock().unwrap().clone();
+        if req.method != "status" && self.transfer.as_ref().is_some_and(|t| !t.is_finished()) {
+            return Err(ApiError::new(
+                ErrorCode::Busy,
+                "An update is already in progress.",
+            ));
+        }
         match req.method.as_str() {
             "status" => Ok(
-                json!({"installed":self.installed,"channel":channel,"available":self.available,"edition":self.edition}),
+                json!({"installed":self.installed,"channel":channel,"available":self.available,"edition":self.edition,"progress":progress}),
             ),
             "set_channel" => {
                 if !matches!(req.params["channel"].as_str(), Some("alpha" | "stable"))
@@ -365,10 +405,12 @@ impl Updater {
                 settings["channel"] = req.params["channel"].clone();
                 ctx.settings().set(settings)?;
                 self.available = None;
+                *self.progress.lock().unwrap() = Value::Null;
                 Ok(Value::Null)
             }
             "check" => {
                 self.available = None;
+                *self.progress.lock().unwrap() = Value::Null;
                 self.available = check(self.installed, self.edition, channel == "alpha").await?;
                 if let Some(update) = &self.available {
                     ctx.announce("updater.available", update);
@@ -376,6 +418,12 @@ impl Updater {
                 Ok(json!(self.available))
             }
             "install" => {
+                if progress["stage"] == "handoff" {
+                    return Err(ApiError::new(
+                        ErrorCode::Busy,
+                        "Finish the pending installation first.",
+                    ));
+                }
                 let update = self
                     .available
                     .as_ref()
@@ -387,10 +435,52 @@ impl Updater {
                         "Install the Linux server archive manually from GitHub Releases.",
                     ));
                 }
-                let installer = download(ctx, update).await?;
-                (self.handoff)(installer)?;
-                self.available = None;
-                Ok(Value::Null)
+                let events = ctx.clone();
+                let handoff = self.handoff.clone();
+                let snapshot = self.progress.clone();
+                let tag = update.tag.clone();
+                let report = move |stage: &str,
+                                   received: u64,
+                                   total: Option<u64>,
+                                   error: Option<&str>| {
+                    let pct = total.map(|size| 100 * received / size);
+                    let event = json!({"tag":tag,"stage":stage,"received":received,"total":total,"pct":pct,"error":error});
+                    *snapshot.lock().unwrap() = event.clone();
+                    events.announce("updater.progress", event);
+                };
+                report("download", 0, None, None);
+                let ctx = ctx.clone();
+                let install = async move {
+                    let size = update.size;
+                    let result = match download(&ctx, update, &|stage, n, total| {
+                        report(stage, n, total, None)
+                    })
+                    .await
+                    {
+                        Ok(file) => tokio::task::spawn_blocking(move || handoff(file))
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(fail("Could not start the installer. Try again."))
+                            }),
+                        Err(e) => Err(e),
+                    };
+                    match &result {
+                        Ok(()) => report("handoff", size, Some(size), None),
+                        Err(e) => report("failed", 0, None, Some(&e.message)),
+                    }
+                    result
+                };
+                // Manager must be able to query status while the serialized engine downloads.
+                if req.params["background"] == true {
+                    self.transfer = Some(tokio::spawn(async move {
+                        let _ = install.await;
+                    }));
+                    Ok(json!({"started":true}))
+                } else {
+                    install.await?;
+                    self.available = None;
+                    Ok(Value::Null)
+                }
             }
             _ => Err(bad()),
         }
@@ -439,11 +529,104 @@ impl Engine for Updater {
             Err(e) => Outcome::Error(e),
         }
     }
-    async fn stop(&mut self) {}
+    async fn stop(&mut self) {
+        if let Some(task) = self.transfer.take() {
+            task.abort();
+        }
+    }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn transfer_reports_bytes_before_verification_and_drops_bad_files() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(FakeCore::default()).ctx("updater".parse().unwrap(), dir.path().into());
+        let update = Update {
+            tag: "v2.0.0-alpha.76".into(),
+            name: "fixture.exe".into(),
+            size: 4,
+            sha256: format!("{:x}", Sha256::digest(b"test")),
+            notes: String::new(),
+        };
+        for (body, valid, known) in [
+            ("test", true, true),
+            ("best", false, true),
+            ("te", false, true),
+            ("test", true, false),
+        ] {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = format!("http://{}", server.local_addr().unwrap());
+            let serving = std::thread::spawn(move || {
+                let (mut socket, _) = server.accept().unwrap();
+                let _ = socket.read(&mut [0; 1024]).unwrap();
+                let length = if known { "Content-Length: 4\r\n" } else { "" };
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n{length}\r\n{}",
+                    &body[..2]
+                )
+                .unwrap();
+                std::thread::sleep(Duration::from_millis(110));
+                socket.write_all(&body.as_bytes()[2..]).unwrap();
+            });
+            let response = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(endpoint)
+                .send()
+                .await
+                .unwrap();
+            let events = Mutex::new(Vec::new());
+            let result = receive(&ctx, update.clone(), response, &|stage, n, total| {
+                events.lock().unwrap().push((stage.to_owned(), n, total));
+            })
+            .await;
+            serving.join().unwrap();
+            let events = events.into_inner().unwrap();
+            assert!(events.contains(&("download".into(), 2, known.then_some(4))));
+            assert_eq!(
+                events.iter().any(|(stage, _, _)| stage == "verify"),
+                body.len() == 4
+            );
+            assert_eq!(events.iter().any(|(stage, _, _)| stage == "install"), valid);
+            assert_eq!(result.is_ok(), valid);
+            drop(result);
+            assert_eq!(
+                std::fs::read_dir(ctx.data_dir().join("downloads"))
+                    .unwrap()
+                    .count(),
+                0
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn status_can_resume_a_busy_download_and_duplicate_requests_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(FakeCore::default()).ctx("updater".parse().unwrap(), dir.path().into());
+        let mut updater = Updater::new("2.0.0-alpha.75", false, |_| panic!("unexpected installer"));
+        let request = |method: &str| Request {
+            id: 1,
+            engine: "updater".parse().unwrap(),
+            origin: Origin::LocalUi,
+            method: method.into(),
+            params: json!({"background":true,"tag":"v2.0.0-alpha.76"}),
+        };
+        updater.transfer = Some(tokio::spawn(std::future::pending()));
+        *updater.progress.lock().unwrap() = json!({"stage":"download","received":12,"total":24});
+        let status = updater.run(request("status"), &ctx).await.unwrap();
+        assert_eq!(status["progress"]["received"], 12);
+        for action in ["install", "set_channel", "check"] {
+            assert!(
+                matches!(updater.run(request(action), &ctx).await, Err(e) if e.code == ErrorCode::Busy)
+            );
+        }
+        updater.stop().await;
+    }
+
     #[test]
     fn android_catalog_accepts_only_official_apks_on_latest_release() {
         assert_eq!(
@@ -606,7 +789,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(update.name.contains("-Lite-"), lite);
-            let installer = download(&ctx, update).await.unwrap();
+            let installer = download(&ctx, update, &|_, _, _| {}).await.unwrap();
             installer.verify().unwrap();
             let path = installer.file.to_path_buf();
             drop(installer);

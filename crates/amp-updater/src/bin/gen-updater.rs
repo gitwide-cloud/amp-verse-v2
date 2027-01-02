@@ -5,6 +5,6 @@ fn main() {
         amp_updater::Update::decl(&Config::default().with_large_int("number"))
     );
     println!(
-        "export type AppUpdateStatus = {{ installed: string, edition: 'lite' | 'full' | 'server', channel: 'alpha' | 'stable', available: Update | null }};"
+        "export type UpdateProgress = {{ stage: 'download' | 'verify' | 'unpack' | 'install' | 'handoff' | 'failed', received?: number, total?: number | null, error?: string | null }};\nexport type AppUpdateStatus = {{ installed: string, edition: 'lite' | 'full' | 'server', channel: 'alpha' | 'stable', available: Update | null, progress?: UpdateProgress | null }};"
     );
 }

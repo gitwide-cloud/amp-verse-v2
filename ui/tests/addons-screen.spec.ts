@@ -1,5 +1,71 @@
 import { test, expect } from '@playwright/test'
 
+test('Updates keeps the action in place through slow, interrupted and resumed transfers', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 760 })
+  const available = { tag: 'v2.1.0', name: 'AMP Verse 2.1.0', size: 1000, notes: '' }
+  let progress: Record<string, unknown> | null = null
+  let installs = 0
+  let emit: (data: Record<string, unknown>) => void
+  await page.routeWebSocket(/\/api$/, ws => {
+    let seq = 0
+    emit = data => {
+      progress = { tag: available.tag, ...data }
+      ws.send(JSON.stringify({ kind: 'announcement', topic: 'updater.progress', engine: 'updater', data: progress, seq: ++seq }))
+    }
+    ws.onMessage(m => {
+      const r = JSON.parse(String(m))
+      if (r.kind !== 'request') return
+      const reply = (ok: unknown) => ws.send(JSON.stringify({ kind: 'reply', id: r.id, ok }))
+      if (r.method === 'manifest') return reply([{ id: 'addons' }, { id: 'updater' }])
+      if (r.engine !== 'addons') return reply([])
+      if (r.method === 'list') return reply([])
+      if (r.method === 'app_status') return reply({ installed: '2.0.1', channel: 'alpha', edition: 'full', available, progress })
+      if (r.method === 'app_install') {
+        installs++
+        reply({ started: true })
+        emit({ stage: 'download', received: 0, total: 1000 })
+        return
+      }
+      reply([])
+    })
+  })
+  await page.goto('http://127.0.0.1:18790/#/addons/updates')
+  const region = page.getByRole('region', { name: 'AMP Verse updates' })
+  const action = region.getByRole('button', { name: 'Download and install' })
+  const meter = region.getByRole('progressbar')
+  await expect(action).toBeVisible()
+  await action.scrollIntoViewIfNeeded()
+  const box = await action.boundingBox()
+  await action.dblclick()
+  await expect(meter).toHaveAttribute('aria-valuenow', '0')
+  expect(await meter.boundingBox()).toEqual(box)
+  expect(installs).toBe(1)
+  await expect(region.getByRole('button', { name: 'Check again' })).toBeDisabled()
+  emit!({ stage: 'download', received: 372, total: 1000 })
+  await expect(meter).toHaveAttribute('aria-valuenow', '37')
+  await expect(meter).toContainText('372/1000 B')
+  await page.reload()
+  await expect(meter).toHaveAttribute('aria-valuenow', '37')
+  emit!({ stage: 'failed', error: 'Connection lost. Retry.' })
+  await expect(region.getByRole('alert')).toContainText('Connection lost')
+  await region.getByRole('button', { name: 'Retry' }).click()
+  await expect(meter).toHaveAttribute('aria-valuenow', '0')
+  emit!({ stage: 'download', received: 512, total: null })
+  await expect(meter).toContainText('512 B')
+  await expect(meter).not.toHaveAttribute('aria-valuenow')
+  emit!({ stage: 'verify' })
+  await expect(meter).toHaveAccessibleName('Verifying')
+  emit!({ stage: 'failed', error: 'Digest mismatch. Retry.' })
+  await expect(region.getByRole('alert')).toContainText('Digest mismatch')
+  await region.getByRole('button', { name: 'Retry' }).click()
+  await expect(meter).toHaveAttribute('aria-valuenow', '0')
+  emit!({ stage: 'install' })
+  await expect(meter).toHaveAccessibleName('Installing')
+  emit!({ stage: 'handoff' })
+  await expect(region.getByRole('status')).toHaveText('Restart required')
+  expect(installs).toBe(3)
+})
+
 test('phone can scroll Add-ons in both directions', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 420 })
   await page.goto('http://127.0.0.1:18790/#/addons')

@@ -126,6 +126,11 @@ fn install_update(
     {
         installer.launch()?;
         let _ = tx.send(Command::Stop);
+    } else {
+        return Err(amp_api::ApiError::new(
+            amp_api::ErrorCode::Failed,
+            "Installation cancelled on the server. Retry when ready.",
+        ));
     }
     Ok(())
 }

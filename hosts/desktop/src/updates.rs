@@ -44,39 +44,26 @@ async fn call(core: &Core, method: &str, params: Value) -> Outcome {
 }
 
 pub async fn register(app: &AppHandle, core: &Core) -> std::io::Result<()> {
-    let (send, mut receive) = tokio::sync::mpsc::channel::<Installer>(1);
-    let lite = !cfg!(feature = "full");
-    core.install(move || {
-        let send = send.clone();
-        Updater::new(env!("CARGO_PKG_VERSION"), lite, move |installer| {
-            send.try_send(installer)
-                .map_err(|_| ApiError::new(ErrorCode::Busy, "An update is already pending."))
-        })
-    })
-    .await
-    .map_err(|_| std::io::Error::other("Desktop updater failed to start"))?;
     app.manage(Pending::default());
     let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        while let Some(installer) = receive.recv().await {
+    let lite = !cfg!(feature = "full");
+    core.install(move || {
+        let handle = handle.clone();
+        Updater::new(env!("CARGO_PKG_VERSION"), lite, move |installer| {
             let message = format!(
                 "AMP Verse {} is ready. The installer is unsigned. Its SHA-256 matches GitHub.\n\nStop playback, close AMP Verse and install now?",
                 installer.tag()
             );
-            if tauri::async_runtime::spawn_blocking(move || prompt(&message, true))
-                .await
-                .unwrap_or(false)
-            {
-                if let Ok(mut slot) = handle.state::<Pending>().lock() {
-                    *slot = Some(installer);
-                } else {
-                    continue;
-                }
-                handle.exit(0);
-                break;
+            if !prompt(&message, true) {
+                return Err(ApiError::new(ErrorCode::Failed, "Installation cancelled. Retry when ready."));
             }
-        }
-    });
+            *handle.state::<Pending>().lock().map_err(|_| ApiError::new(ErrorCode::Failed, "Restart AMP Verse and try again."))? = Some(installer);
+            handle.exit(0);
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|_| std::io::Error::other("Desktop updater failed to start"))?;
     if !cfg!(debug_assertions) && std::env::var_os("AMP_TEST_PROFILE").is_none() {
         let core = core.clone();
         tauri::async_runtime::spawn(async move {

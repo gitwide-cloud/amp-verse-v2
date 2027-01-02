@@ -12,11 +12,13 @@
   // Browse (the official list as cards) and Updates (AMP Verse itself and add-on updates).
   // Every install and new permission is shown before it happens.
   import { onMount } from 'svelte'
-  import { hostCommand, inApp } from '@amp/api'
+  import { hostCommand, inApp, onConnection } from '@amp/api'
   import { AddonMark, Chip, Dialog, HoldButton, SearchField, addonLetters } from '@amp/kit'
   import type { AddonCall, AddonInfo, Catalog, Entry, InstallResult } from '@amp/api/addons'
   import Toggle from '../components/Toggle.svelte'
   import Permissions from '../components/addons/Permissions.svelte'
+  import UpdateButton from '../components/addons/UpdateButton.svelte'
+  import type { UpdateProgress as Transfer, AppUpdateStatus as AppStatus } from '@amp/api/updater'
   import { call, listen, EngineError } from '../lib/engine'
   import { installed, addonHref } from '../lib/modules.svelte'
   import { NOT_SANDBOXED, size, stateText, warnText } from '../lib/addons'
@@ -75,7 +77,19 @@
         say(`${list.find(x => x.id === id)?.name ?? 'An add-on'} stopped working. Open it to see what happened, or try again.`)
       }
     })
-    return stop
+    const stopProgress = listen(['updater.progress', 'addons.progress'], event => {
+      const progress = event.data as Transfer & { tag?: string, id?: string }
+      if (event.engine === 'updater' && app.status?.available && progress.tag === app.status.available.tag) {
+        app.status.progress = progress
+      }
+      if (event.engine === 'addons' && progress.id && busy[progress.id]) {
+        addonProgress[progress.id] = progress
+      }
+    })
+    const reconnect = onConnection(up => {
+      if (up && tab === 'updates' && app.phase !== 'loading') { load(); loadApp() }
+    })
+    return () => { stop(); stopProgress(); reconnect() }
   })
   $effect(() => { if (tab === 'browse' && catalogPhase === 'idle') loadCatalog() })
   $effect(() => { if (tab === 'updates' && app.phase === 'idle') loadApp() })
@@ -83,6 +97,7 @@
   let noteTimer: ReturnType<typeof setTimeout> | undefined
   function say(text: string) { note = text; clearTimeout(noteTimer); noteTimer = setTimeout(() => (note = ''), 8000) }
   async function run(id: string, what: string, job: () => Promise<unknown>) {
+    if (busy[id]) return false
     busy[id] = what
     delete failures[id]
     try { await job(); return true } catch (e) {
@@ -91,7 +106,7 @@
       say(message)
       return false
     }
-    finally { delete busy[id]; load(); installed.refresh() }
+    finally { delete busy[id]; delete addonProgress[id]; load(); installed.refresh() }
   }
 
   const listedIds = $derived(new Set(list.map(a => a.id)))
@@ -260,9 +275,19 @@
   const asks = (e: Entry) => e.permissions.length ? `Asks: ${e.permissions.map(p => ASKS[p.split(/[._:]/)[0]] ?? p.replace(/[._]/g, ' ')).join(', ')}` : 'Asks for nothing special'
 
   // Updates: AMP Verse itself (the desktop and phone apps' updater) and add-on updates.
-  interface AppStatus { installed: string, channel: 'stable' | 'alpha', edition: string, available: { tag: string, name: string, size: number, notes: string } | null }
-  let app: { phase: 'idle' | 'loading' | 'ready' | 'none' | 'error', status: AppStatus | null, checking: boolean, checked: number | null, installing: boolean } =
-    $state({ phase: 'idle', status: null, checking: false, checked: null, installing: false })
+  let addonProgress = $state<Record<string, Transfer>>({})
+  let app: { phase: 'idle' | 'loading' | 'ready' | 'none' | 'error', status: AppStatus | null, checking: boolean, checked: number | null } =
+    $state({ phase: 'idle', status: null, checking: false, checked: null })
+  const installing = $derived(!!app.status?.progress && !['failed', 'handoff'].includes(app.status.progress.stage))
+  // Recover a missed final announcement when a WebView resumes.
+  $effect(() => {
+    if (tab !== 'updates' || !installing) return
+    const timer = setInterval(async () => {
+      const status = await call<AppStatus>('addons', 'app_status').catch(() => null)
+      if (status && installing && status.available?.tag === app.status?.available?.tag) app.status = status
+    }, 2500)
+    return () => clearInterval(timer)
+  })
   async function loadApp() {
     app.phase = 'loading'
     try { app.status = await call<AppStatus>('addons', 'app_status'); app.phase = 'ready' }
@@ -277,10 +302,15 @@
     try { await call('addons', 'app_set_channel', { channel }); await loadApp() } catch (e) { say((e as Error).message) }
   }
   async function installApp(tag: string) {
-    app.installing = true
-    try { await call('addons', 'app_install', { tag }); say('The update is downloaded. AMP Verse asks before it restarts to install it.') }
-    catch (e) { say((e as Error).message) }
-    app.installing = false
+    if (installing || !app.status) return
+    app.status.progress = { stage: 'download', received: 0 }
+    try {
+      const result = await call<{ started: boolean } | null>('addons', 'app_install', { tag, background: true })
+      if (!result?.started) app.status.progress = { stage: 'handoff' }
+    } catch (e) {
+      if (e instanceof EngineError && e.code === 'busy') await loadApp()
+      else app.status.progress = { stage: 'failed', error: (e as Error).message || 'Check your connection and retry.' }
+    }
   }
   const mb = (n: number) => n ? `${(n / 1024 / 1024).toFixed(1)} MB` : ''
 </script>
@@ -494,20 +524,21 @@
               <h2>{s.available ? `AMP Verse ${s.edition === 'server' ? 'Server ' : ''}${s.available.tag} is out` : `AMP Verse ${s.edition === 'server' ? 'Server ' : ''}is up to date`}</h2>
               <span class="meta">{s.edition === 'server' ? 'This server' : 'This app'}: {s.installed} · {s.edition === 'lite' ? 'Lite' : s.edition === 'server' ? 'Server' : 'Full'}{app.checked ? ` · checked ${new Date(app.checked).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}</span>
             </div>
-            <button class="amp-btn" disabled={app.checking} onclick={checkApp}>{app.checking ? 'Checking…' : 'Check again'}</button>
+            <button class="amp-btn" disabled={app.checking || installing} onclick={checkApp}>{app.checking ? 'Checking…' : 'Check again'}</button>
           </div>
           {#if s.available}
             {@const u = s.available}
             <div class="urow">
               <div class="txt"><b>{u.name || u.tag}</b><span class="meta">{s.installed} → {u.tag}{u.size ? ` · ${mb(u.size)}` : ''}</span></div>
-              <button class="amp-btn primary" disabled={app.installing} onclick={() => installApp(u.tag)}>{app.installing ? 'Downloading…' : 'Download and install'}</button>
+              <UpdateButton label="Download and install" progress={s.progress} disabled={app.checking} onclick={() => installApp(u.tag)} />
             </div>
+            {#if s.progress?.error}<p class="warn" role="alert">{s.progress.error}</p>{/if}
             {#if u.notes}<p class="notes">{u.notes}</p>{/if}
             <p class="fine">{s.edition === 'server'
               ? 'The server asks on its own screen before it installs (Windows; Linux updates are manual). Paired devices reconnect after the restart.'
               : 'AMP Verse asks before it closes to install. Playback stops for the restart.'}</p>
           {/if}
-          <div class="chan" role="radiogroup" aria-label="Update channel">
+          <div class="chan" role="radiogroup" aria-label="Update channel" inert={installing || app.checking}>
             <span class="meta">Get</span>
             <Chip selected={s.channel === 'stable'} onclick={() => setChannel('stable')}>Stable releases</Chip>
             <Chip selected={s.channel === 'alpha'} onclick={() => setChannel('alpha')}>Test releases too</Chip>
@@ -521,8 +552,10 @@
           <div class="urow">
             <AddonMark letter={letter(a.id, a.name)} size={40} />
             <div class="txt"><b>{a.name} {a.version}</b><span class="meta">You'll see anything new it asks for before it installs.</span></div>
-            <button class="amp-btn primary small" disabled={!!busy[a.id]} onclick={() => startUpdate(a)}>{busy[a.id] ?? 'Update'}</button>
+            <UpdateButton label={failures[a.id] ? 'Retry' : 'Update'} disabled={!!busy[a.id]}
+              progress={addonProgress[a.id] ?? (busy[a.id] ? { stage: 'download' } : null)} onclick={() => startUpdate(a)} />
           </div>
+          {#if failures[a.id]}<p class="warn" role="alert">{failures[a.id]}</p>{/if}
         {:else}<p class="dim">All add-ons are up to date.</p>{/each}
       </section>
     </div>
@@ -651,7 +684,8 @@
   .uhead .titles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .uhead h2 { font-size: 18px; }
   .upd > h2 { font-size: 18px; }
-  .urow { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--amp-line); }
+  .urow { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 10px 0; border-top: 1px solid var(--amp-line); }
+  .urow .txt { flex-basis: 150px; overflow-wrap: anywhere; }
   .notes { margin: 0; padding: 10px 12px; border-radius: var(--amp-radius); background: var(--amp-raised-low); font-size: 13px; color: var(--amp-text-soft); white-space: pre-line; max-height: 200px; overflow: auto; }
   .chan { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 4px; }
 
