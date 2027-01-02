@@ -79,10 +79,10 @@ pub extern "system" fn Java_BridgeProbe_exercise(env: JNIEnv, service: JObject) 
         let status = cmd.current_dir(dir).status().unwrap();
         assert!(status.success(), "{cmd:?} returned {status}");
     };
-    run(Command::new(env!("CARGO")).args(["build", "--offline", "--target-dir", "target"]));
-    run(Command::new("javac").arg("BridgeProbe.java"));
+    run(amp_process::command(env!("CARGO")).args(["build", "--offline", "--target-dir", "target"]));
+    run(amp_process::command("javac").arg("BridgeProbe.java"));
     let library = format!("{}bridge_probe{}", consts::DLL_PREFIX, consts::DLL_SUFFIX);
-    run(Command::new("java")
+    run(amp_process::command("java")
         .args(["-Xmx32m", "-Xcheck:jni", "-cp", ".", "BridgeProbe"])
         .arg(dir.join("target/debug").join(library)));
 }

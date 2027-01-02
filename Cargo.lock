@@ -919,6 +919,7 @@ dependencies = [
  "amp-engine-sdk",
  "amp-lab",
  "amp-lab-dsp",
+ "amp-process",
  "amp-remote",
  "async-trait",
  "jni 0.21.1",
