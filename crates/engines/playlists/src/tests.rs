@@ -1034,6 +1034,14 @@ async fn people_playlist_play_and_copy_recheck_access_and_do_not_touch_owner() {
         for (i, gap) in gaps.iter().enumerate() {
             assert_eq!(detail["wanted"][i]["position"], *gap);
         }
+        if total == 5 {
+            assert_eq!(source::wanted(&ctx).unwrap().as_array().unwrap().len(), 1);
+            call(&ctx, "remove", json!({"id":saved["id"],"positions":[0]})).await;
+            let updated = call(&ctx, "get", json!({"id":saved["id"]})).await;
+            assert_eq!(updated["wanted"][1]["position"], 1);
+            assert_eq!(updated["wanted"][2]["position"], 3);
+            assert_eq!(updated["song_ids"], json!(["server:abc:one"]));
+        }
         if total > 0 && available == json!([]) {
             assert!(
                 dispatch(Playlists::default(), req("play"), &ctx)

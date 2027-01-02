@@ -369,6 +369,7 @@ fn apply_arrivals(ctx: &Ctx, arrivals: &std::collections::HashMap<&str, Value>) 
 pub(super) fn wanted(ctx: &Ctx) -> Result<Value> {
     let cfg = ctx.settings().get();
     let mut items = Vec::new();
+    let mut shared_keys = std::collections::HashSet::new();
     if let Some(lists) = cfg["source_lists"].as_object() {
         for (id, receipt) in lists {
             if cfg["crates"][id].is_null() {
@@ -381,6 +382,12 @@ pub(super) fn wanted(ctx: &Ctx) -> Result<Value> {
                 .enumerate()
             {
                 if !row["id"].is_null() {
+                    continue;
+                }
+                if let Some(key) = row["key"].as_str()
+                    && key.starts_with("icq:")
+                    && !shared_keys.insert(key)
+                {
                     continue;
                 }
                 let label = row["label"].as_str().ok_or_else(failed)?;

@@ -322,6 +322,26 @@ pub(super) async fn dispatch(
         c.pending = true;
     }
     let mut generated = None;
+    // Editing positions index playable entries. Translate them to ordered
+    // receipt positions without moving or removing the intervening gaps.
+    let mut receipt = if id.starts_with("crate:copy-")
+        && matches!(
+            method,
+            "add" | "replace_song" | "remove" | "move" | "crate_add_playlist"
+        ) {
+        ctx.settings().get()["source_lists"][&id]["rows"]
+            .as_array()
+            .cloned()
+    } else {
+        None
+    };
+    let position = |rows: &[Value], index: usize| {
+        rows.iter()
+            .enumerate()
+            .filter(|(_, r)| !r["id"].is_null())
+            .nth(index)
+            .map_or(rows.len(), |(i, _)| i)
+    };
     let entries = &mut c.info.entries;
     match method {
         "get" | "play" => {
@@ -427,6 +447,14 @@ pub(super) async fn dispatch(
                     Member::server(id.clone())?;
                 }
             }
+            if let Some(rows) = &mut receipt {
+                let start = position(rows, range.start);
+                let end = start + range.len();
+                if end > rows.len() {
+                    return Err(failed());
+                }
+                rows.splice(start..end, ids.iter().map(|id| json!({"id":id})));
+            }
             entries.splice(range, ids.into_iter().map(|id| Entry::Song { id }));
         }
         "crate_add_playlist" => {
@@ -437,6 +465,9 @@ pub(super) async fn dispatch(
             let pos = a.position.unwrap_or(entries.len());
             if pos > entries.len() {
                 return Err(bad());
+            }
+            if let Some(rows) = &mut receipt {
+                rows.insert(position(rows, pos), json!({"id":a.playlist_id}));
             }
             entries.insert(pos, Entry::Playlist { id: a.playlist_id });
         }
@@ -449,6 +480,13 @@ pub(super) async fn dispatch(
                 if i >= entries.len() {
                     return Err(bad());
                 }
+                if let Some(rows) = &mut receipt {
+                    let at = position(rows, i);
+                    if at == rows.len() {
+                        return Err(failed());
+                    }
+                    rows.remove(at);
+                }
                 entries.remove(i);
             }
         }
@@ -456,6 +494,15 @@ pub(super) async fn dispatch(
             let Move { from, to, .. } = parse(p)?;
             if from >= entries.len() || to >= entries.len() {
                 return Err(bad());
+            }
+            if let Some(rows) = &mut receipt {
+                let start = position(rows, from);
+                let end = position(rows, to);
+                if start == rows.len() || end == rows.len() {
+                    return Err(failed());
+                }
+                let slot = rows.remove(start);
+                rows.insert(end, slot);
             }
             let item = entries.remove(from);
             entries.insert(to, item);
@@ -482,6 +529,18 @@ pub(super) async fn dispatch(
         _ => return Err(bad()),
     }
     let mut settings = ctx.settings().get();
+    if id.starts_with("crate:copy-") && settings["source_lists"][&id].is_object() {
+        if let Some(rows) = receipt {
+            settings["source_lists"][&id]["rows"] = json!(rows);
+        }
+        if method == "rename" {
+            settings["source_lists"][&id]["title"] = json!(all[&id].summary.name);
+        } else if method == "delete"
+            && let Some(lists) = settings["source_lists"].as_object_mut()
+        {
+            lists.remove(&id);
+        }
+    }
     settings["crates"] = json!(all);
     ctx.settings().set(settings)?;
     ctx.announce("playlists.changed", Changed { id: id.clone() });
