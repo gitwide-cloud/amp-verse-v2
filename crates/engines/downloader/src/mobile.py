@@ -12,7 +12,7 @@ def field(node, key):
         case ast.Subscript(value=ast.Name(id=obj), slice=ast.Constant(value=name)) if name == key:
             return obj
         case ast.Call(func=ast.Attribute(value=ast.Name(id=obj), attr="get"),
-                      args=[ast.Constant(value=name), *_]) if name == key:
+                      args=[ast.Constant(value=name)], keywords=[]) if name == key:
             return obj
 
 
@@ -73,30 +73,62 @@ def classify(tree):
                             return "extractor"
 
     routes = []
-    for block in ast.walk(tree):
-        if not isinstance(block, (ast.Module, ast.FunctionDef)):
-            continue
+    handlers = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
+    if handlers and (len(handlers) != 1 or ast.unparse(tree.body[-1]) !=
+                     f"print(json.dumps({handlers[0].name}(json.load(sys.stdin))))"):
+        return
+    for block in [tree, *handlers]:
         bindings = {}
+        request = None
+        if isinstance(block, ast.FunctionDef):
+            if block.decorator_list or len(block.args.args) != 1:
+                return
+            request = block.args.args[0].arg
 
         def resolve(node):
             return bindings.get(node.id, node) if isinstance(node, ast.Name) else node
 
-        for statement in block.body:
+        for index, statement in enumerate(block.body):
             match statement:
+                case ast.Import() | ast.ImportFrom() | ast.FunctionDef() | ast.Expr(value=ast.Constant()):
+                    continue
+                case ast.Expr() if block is tree and handlers and index == len(block.body) - 1:
+                    continue
                 case ast.Assign(targets=[ast.Name(id=key)], value=expr):
+                    if key == request or key in bindings or key in imports:
+                        return
+                    if ast.unparse(expr) in {"json.load(sys.stdin)", "json.loads(sys.stdin.read())"}:
+                        if request:
+                            return
+                        request = key
+                    elif not (any(field(expr, name) for name in ("verb", "url", "out"))
+                              or isinstance(expr, ast.Dict)):
+                        return
                     bindings[key] = expr
                 case ast.If():
+                    if index != len(block.body) - 1:
+                        return
                     branch = statement
                     while isinstance(branch, ast.If):
                         match branch.test:
-                            case ast.Compare(left=verb, ops=[ast.Eq()], comparators=[ast.Constant(value="fetch")]):
-                                req = field(resolve(verb), "verb")
-                                if req:
-                                    tail = branch.body[1:]
-                                    if tail and (len(tail) != 1 or not reply(tail[0])):
-                                        return
-                                    routes.append(operation(branch.body[0], req, resolve))
+                            case ast.Compare(left=verb, ops=[ast.Eq()], comparators=[ast.Constant(value=value)]):
+                                values = [value]
+                            case ast.Compare(left=verb, ops=[ast.In()], comparators=[ast.Tuple(elts=items) | ast.List(elts=items)]):
+                                if not all(isinstance(item, ast.Constant) for item in items):
+                                    return
+                                values = [item.value for item in items]
+                            case _:
+                                return
+                        if not request or field(resolve(verb), "verb") != request:
+                            return
+                        if "fetch" in values:
+                            tail = branch.body[1:]
+                            if len(values) != 1 or (tail and (len(tail) != 1 or not reply(tail[0]))):
+                                return
+                            routes.append(operation(branch.body[0], request, resolve))
                         branch = branch.orelse[0] if len(branch.orelse) == 1 else None
+                case _:
+                    return
     if len(routes) == 1:
         return routes[0]
 

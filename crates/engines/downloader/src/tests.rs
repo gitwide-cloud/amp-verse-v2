@@ -902,11 +902,14 @@ async fn cached_import_is_immediate_and_never_rereads_provider() {
         ["reading", "matching", "saving", "done"]
     );
 }
-const EXTRACTOR: &str = r#"from yt_dlp import YoutubeDL
+const EXTRACTOR: &str = r#"import json, sys
+from yt_dlp import YoutubeDL
 def handle(req):
     if req["verb"] == "fetch":
         with YoutubeDL({"outtmpl": req["out"], "format": "bestaudio"}) as client:
             client.download([req["url"]])
+        return {"ok": True}
+print(json.dumps(handle(json.load(sys.stdin))))
 "#;
 
 #[tokio::test]
@@ -1038,6 +1041,11 @@ async fn unsupported_python_never_runs_or_leaks_during_conversion() {
         "# import yt_dlp".to_owned(),
         "import yt_dlp".to_owned(),
         EXTRACTOR.replace("outtmpl", "cookiefile"),
+        EXTRACTOR.replace("bestaudio", "bestvideo"),
+        EXTRACTOR.replace("    if req", "    if not allowed(req): return {}\n    if req"),
+        EXTRACTOR.replace("    if req", "    req['url'] = rewrite(req)\n    if req"),
+        EXTRACTOR.replace("        with", "        if not allowed(req): return {}\n        with"),
+        EXTRACTOR.replace("return {\"ok\": True}", "convert()"),
         EXTRACTOR.replace("req[\"url\"]", "'https://other.invalid/track'"),
         format!("import subprocess\n{EXTRACTOR}"),
         format!("exec('untrusted')\n{EXTRACTOR}"),
