@@ -20,9 +20,12 @@ impl LibraryEngine {
         };
         let canonical = root.canonicalize().map_err(|_| missing())?;
         let folder = if method == "watched_download" {
-            &root
+            root
+        } else if self.folders.contains_key(&canonical) {
+            canonical.clone()
         } else {
-            &canonical
+            // After restart, add_folder retains the saved Windows key without the verbatim prefix.
+            PathBuf::from(browse::display(&canonical))
         };
         let name = p["file"]
             .as_str()
@@ -38,7 +41,7 @@ impl LibraryEngine {
             if path.try_exists().map_err(|_| failed())? {
                 return Err(bad());
             }
-            self.cancel_scan(None, Some(folder));
+            self.cancel_scan(None, Some(&folder));
             if let Some(i) = known {
                 let removed = self.index.locations.swap_remove(i);
                 self.index.library.tracks.swap_remove(i);
@@ -62,7 +65,7 @@ impl LibraryEngine {
             return Ok(Value::Null);
         }
         if self.book_roots.contains(&path)
-            || !self.folders.contains_key(folder)
+            || !self.folders.contains_key(&folder)
             || path.canonicalize().map_err(|_| missing())? != path
         {
             return Err(bad());
@@ -100,7 +103,7 @@ impl LibraryEngine {
             .to_owned();
         let loc = Location {
             art: None,
-            folder: folder.clone(),
+            folder,
             root: canonical,
             relative: name.into(),
             id: id.clone(),

@@ -427,8 +427,10 @@ async fn copy_page(
     Ok(())
 }
 impl Server {
-    pub(super) async fn send_playlists(&self, ctx: &Ctx) -> Result<Value> {
-        let docs = ok(ctx.ask("playlists", "backup_snapshot", json!({})).await)?;
+    pub(super) async fn send_playlists(&self, ctx: &Ctx, source: &str) -> Result<Value> {
+        let docs = ok(ctx
+            .ask("playlists", "backup_snapshot", json!({"source":source}))
+            .await)?;
         let raw = serde_json::to_vec(&docs).map_err(|_| failed())?;
         let mut checked = documents(&raw)?;
         match self.upload_playlists(ctx, &raw).await {

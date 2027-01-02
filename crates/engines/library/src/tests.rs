@@ -1774,6 +1774,41 @@ async fn book_roots_filter_library_and_phone_catalog_until_removed() {
 }
 
 #[tokio::test]
+async fn server_upload_uses_restored_folder_key_after_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("server/received-music");
+    fs::create_dir_all(&dir).unwrap();
+    let saved = PathBuf::from(browse::display(&dir.canonicalize().unwrap()));
+    let fake = Arc::new(FakeCore::default());
+    let ctx = fake.ctx("library".parse().unwrap(), temp.path().join("library"));
+    fs::create_dir_all(ctx.data_dir()).unwrap();
+    ctx.settings().set(json!({"folders":[saved]})).unwrap();
+    let mut engine = LibraryEngine::default();
+    engine.start(ctx.clone()).await.unwrap();
+    call(
+        &mut engine,
+        &ctx,
+        "add_folder",
+        json!({"path":saved,"scan":false}),
+    )
+    .await;
+    fs::write(dir.join("tone.wav"), tone(440.)).unwrap();
+    let params = json!({"file":"tone.wav"});
+    let song = engine
+        .upload_change(&ctx, "register_upload", &params)
+        .unwrap();
+    let i = engine.index.lookup(song["id"].as_str().unwrap()).unwrap();
+    assert_eq!(engine.index.locations[i].folder, saved);
+    assert_eq!(engine.folders.len(), 1);
+    assert!(
+        engine
+            .upload_change(&ctx, "register_upload", &json!({"file":"../escape.wav"}))
+            .is_err()
+    );
+    engine.stop().await;
+}
+
+#[tokio::test]
 async fn watched_download_registers_once_only_in_a_music_folder() {
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().join("music");

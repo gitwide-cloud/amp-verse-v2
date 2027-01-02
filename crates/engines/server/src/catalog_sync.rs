@@ -92,7 +92,7 @@ impl Server {
                 return Err(denied());
             }
             if m == "backup_playlists" {
-                return self.send_playlists(ctx).await;
+                return self.send_playlists(ctx, &source).await;
             }
             if m == "backup_audio" {
                 return self.backup_audio(ctx, &p).await;
