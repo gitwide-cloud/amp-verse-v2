@@ -120,7 +120,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                 else -> State.STATE_STOPPED
             }
             val steps = if(book) State.ACTION_REWIND or State.ACTION_FAST_FORWARD else State.ACTION_SKIP_TO_PREVIOUS or State.ACTION_SKIP_TO_NEXT
-            val actions = State.ACTION_PLAY_PAUSE or State.ACTION_SEEK_TO or steps or State.ACTION_STOP or (if(playing) State.ACTION_PAUSE else State.ACTION_PLAY)
+            val actions = State.ACTION_PLAY_PAUSE or State.ACTION_SEEK_TO or steps or State.ACTION_STOP or (if(PlaybackStart.canPause(status)) State.ACTION_PAUSE else State.ACTION_PLAY)
             val builder = State.Builder().setActions(actions).setState(code,position,if(playing) rate else 0f)
             if (book) {
                 builder.addCustomAction(BACK,"Back 15 seconds",android.R.drawable.ic_media_rew)
@@ -202,7 +202,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         override fun onReceive(c:Context,i:Intent){
             if (i.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
                 cancelResume()
-                if(status == "playing") transport(2,0,false)
+                if(PlaybackStart.canPause(status)) transport(2,0,false)
             }
         }
     }
@@ -246,7 +246,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             "previous" -> transport(if(book) 7 else 3,0,false)
             "next" -> transport(if(book) 8 else 4,0,false)
             "toggle" -> {
-                transport(if(status=="playing") 2 else 1,0,false)
+                transport(if(PlaybackStart.canPause(status)) 2 else 1,0,false)
             }
             "stop" -> transport(0,0,false)
         }
@@ -346,7 +346,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     private fun notification():Notification {
         val flags=PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         fun action(id:String)=PendingIntent.getService(this,0,Intent(this,AmpPlaybackService::class.java).setAction(id),flags)
-        val playing=status=="playing"
+        val playing=PlaybackStart.canPause(status)
         val builder=NotificationCompat.Builder(this,CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_amp).setLargeIcon(art ?: icon)
             .setContentTitle(title).setContentText(artist).setOnlyAlertOnce(true)
@@ -387,7 +387,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     }
     override fun onAudioFocusChange(change:Int){
         when(change){
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if(interruption.lose(status=="playing")){
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if(interruption.lose(PlaybackStart.canPause(status))){
                 transport(2,0,false)
             }
             AudioManager.AUDIOFOCUS_GAIN -> if(interruption.gain()){
@@ -397,7 +397,7 @@ class AmpPlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 cancelResume()
                 abandon()
-                if(status=="playing") transport(2,0,false)
+                if(PlaybackStart.canPause(status)) transport(2,0,false)
             }
         }
     }
