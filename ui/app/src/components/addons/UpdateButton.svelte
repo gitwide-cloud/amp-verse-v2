@@ -46,15 +46,15 @@
   .action { box-sizing: border-box; width: min(100%, 212px); flex: none; height: 44px; }
   .done, .meter { display: grid; place-items: center; border-radius: var(--amp-radius); font-size: 14px; }
   .done { color: var(--amp-accent); background: var(--amp-raised); }
-  .meter { position: relative; background: linear-gradient(90deg, #ff961c var(--fill), #292932 var(--fill)); color: white; }
-  .unknown { background: repeating-linear-gradient(110deg, #292932 0 12px, #463021 12px 24px); }
+  .meter { position: relative; background: linear-gradient(90deg, var(--amp-update-fill) var(--fill), var(--amp-raised) var(--fill)); color: var(--amp-text); }
+  .unknown { background: repeating-linear-gradient(110deg, var(--amp-raised) 0 12px, color-mix(in srgb, var(--amp-update-fill) 16%, var(--amp-raised)) 12px 24px); }
   .head {
     position: absolute; left: clamp(0px, calc(var(--fill) - 22px), 100% - 44px); top: 0;
-    height: 100%; width: 44px; color: white; filter: drop-shadow(0 0 2px #613000) drop-shadow(0 0 5px #ff8700bd);
+    height: 100%; width: 44px; filter: drop-shadow(0 0 2px var(--amp-on-text)) drop-shadow(0 0 5px var(--amp-update-fill));
   }
   .amount { position: absolute; right: 0; display: grid; justify-items: center; width: calc(50% - 22px);
     font: 600 12px/16px var(--amp-font); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .amount.left { left: 0; color: #16131a; }
+  .amount.left { left: 0; color: var(--amp-on-update-fill); }
   .unknown .amount { width: calc(100% - 44px); }
   strong { font-size: 14px; }
 </style>
