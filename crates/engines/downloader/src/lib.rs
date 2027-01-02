@@ -158,6 +158,7 @@ pub struct Downloader {
     cleanup: tokio::task::JoinSet<()>,
     providers: Option<PathBuf>,
     pending: Option<source::Snapshot>,
+    mobile: source::Mobile,
     queue: plugin_queue::Queue,
 }
 impl Downloader {

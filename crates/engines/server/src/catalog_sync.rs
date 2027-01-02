@@ -149,6 +149,7 @@ pub(super) async fn sync_device(ctx: &Ctx, params: Sync, device: &str) -> Result
         page["hitlist"] = hitlist::published(ctx);
     }
     if let Some(sources) = sources {
+        page["source_schema"] = json!(1);
         page["downloader_sources"] = sources;
     }
     page["metadata_policy"] = json!(dj_identity(

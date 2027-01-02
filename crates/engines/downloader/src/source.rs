@@ -40,6 +40,7 @@ pub struct SourceReview {
     pub description: String,
     pub hosts: Vec<String>,
     pub runtime: String,
+    pub mobile: String,
     pub files: usize,
     pub size: usize,
     pub conflict: bool,
@@ -276,6 +277,7 @@ pub(super) fn inspect(path: String) -> Check<Snapshot> {
                 description: m.description,
                 hosts: m.hosts,
                 runtime: "direct".into(),
+                mobile: DIRECT.into(),
                 files: 1,
                 size: files.size as usize,
                 conflict: false,
@@ -311,6 +313,7 @@ pub(super) fn inspect(path: String) -> Check<Snapshot> {
         description: m.description,
         hosts: m.hosts,
         runtime: if python { "python" } else { "program" }.into(),
+        mobile: String::new(),
         files: items.len(),
         size: files.size as usize,
         conflict: false,
@@ -554,82 +557,202 @@ pub(super) fn validate_mobile(sources: &Value) -> Result<Vec<provider::Manifest>
         .collect()
 }
 
-// Legacy yt-dlp wrappers can supply routing rules without redistributing their Python code.
-fn legacy_extractor(p: &provider::Provider) -> Option<Value> {
-    let m = &p.manifest;
-    if m.amp_runtime.as_deref() != Some("python") || p.dir.as_os_str().is_empty() {
-        return None;
+const DIRECT: &str = "Direct HTTPS audio links";
+const HOST_ONLY: &str = "Host only. This program has no supported mobile download operation.";
+const INVALID_MOBILE: &str =
+    "Host only. Check the mobile rule name, HTTPS hosts and path prefixes.";
+const PYTHON: &str = "Host only. The isolated Python rule checker is unavailable.";
+const SCRIPT_LIMIT: u64 = 256 * 1024;
+
+#[derive(Default)]
+pub(super) struct Mobile {
+    // Cache the operation, never the host policy. A manifest edit takes effect immediately.
+    operations: BTreeMap<[u8; 32], Check<&'static str>>,
+}
+
+async fn classify(bytes: &[u8]) -> Check<&'static str> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
+    #[cfg(not(test))]
+    let python = provider::python_runtime().map_err(|_| PYTHON)?;
+    #[cfg(test)]
+    let python = std::env::var_os("AMPD_PYTHON")
+        .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
+    let mut command = tokio::process::Command::from(amp_process::command(python));
+    command.env_clear();
+    if let Some(system) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", system);
     }
-    let name = m.run.get(1)?;
-    let name = name.strip_prefix("./").unwrap_or(name);
-    if !name.ends_with(".py") || name.contains(['/', '\\', ':']) {
-        return None;
+    let mut child = command
+        .args(["-I", "-S", "-B", "-c", include_str!("mobile.py")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| PYTHON)?;
+    let output = tokio::time::timeout(std::time::Duration::from_secs(2), async move {
+        child
+            .stdin
+            .take()
+            .ok_or(PYTHON)?
+            .write_all(bytes)
+            .await
+            .map_err(|_| PYTHON)?;
+        child.wait_with_output().await.map_err(|_| PYTHON)
+    })
+    .await
+    .map_err(|_| PYTHON)??;
+    match String::from_utf8_lossy(&output.stdout).trim() {
+        "direct" if output.status.success() => Ok("direct"),
+        "extractor" if output.status.success() => Ok("extractor"),
+        _ => Err(HOST_ONLY),
     }
-    let script = p.dir.join(name);
-    if !metadata(&script).ok()?.is_file() {
-        return None;
-    }
-    let mut source = String::new();
-    File::open(script)
-        .ok()?
-        .take(262144)
-        .read_to_string(&mut source)
-        .ok()?;
-    if !source.contains("yt_dlp") && !source.contains("yt-dlp") {
-        return None;
-    }
+}
+
+fn route(m: &provider::Manifest, runtime: &str) -> Check<Value> {
     let mut hosts = std::collections::BTreeSet::new();
     for h in &m.hosts {
+        let h = h.to_ascii_lowercase();
         if let Some(domain) = h.strip_prefix("*.") {
+            if runtime != "extractor" {
+                return Err(INVALID_MOBILE);
+            }
             for sub in ["www", "m", "music"] {
                 hosts.insert(format!("{sub}.{domain}"));
             }
-        } else if !h.contains('*') {
-            hosts.insert(h.clone());
+        } else {
+            hosts.insert(h);
         }
     }
-    let row = json!({"name":m.name,"hosts":hosts,"path_prefixes":m.path_prefixes,"amp_runtime":"extractor"});
-    portable(&serde_json::to_vec(&row).ok()?).ok()?;
-    Some(row)
+    let row =
+        json!({"name":m.name,"hosts":hosts,"path_prefixes":m.path_prefixes,"amp_runtime":runtime});
+    portable(&serde_json::to_vec(&row).map_err(|_| INVALID_MOBILE)?).map_err(|_| INVALID_MOBILE)?;
+    Ok(row)
 }
-pub(super) fn export(registry: &provider::Registry) -> Result<Value, ApiError> {
-    let mut rows = Vec::new();
-    for p in registry.all() {
+
+fn status(rule: &Check<Value>) -> &'static str {
+    match rule {
+        Ok(row) if row["amp_runtime"] == "direct" => DIRECT,
+        Ok(_) => "Built-in mobile extractor",
+        Err(reason) => reason,
+    }
+}
+
+impl Mobile {
+    async fn python(&mut self, m: &provider::Manifest, bytes: &[u8]) -> Check<Value> {
+        use sha2::{Digest, Sha256};
+        if cfg!(target_os = "android") || bytes.len() as u64 > SCRIPT_LIMIT || m.run.len() != 2 {
+            return Err(HOST_ONLY);
+        }
+        let key = Sha256::digest(bytes).into();
+        let op = if let Some(op) = self.operations.get(&key) {
+            *op
+        } else {
+            let op = classify(bytes).await;
+            if self.operations.len() >= 128 {
+                self.operations.clear();
+            }
+            if op != Err(PYTHON) {
+                self.operations.insert(key, op);
+            }
+            op
+        };
+        route(m, op?)
+    }
+
+    pub(super) async fn review(&mut self, snapshot: &mut Snapshot) -> Check<()> {
+        if snapshot.review.runtime == "direct" {
+            return Ok(());
+        }
+        let rule = if let Some(bytes) = snapshot.files.get("mobile.json") {
+            serde_json::from_slice(bytes).map_err(|_| MANIFEST)
+        } else if snapshot.review.runtime == "python" {
+            let m =
+                serde_json::from_slice(&snapshot.files["provider.json"]).map_err(|_| MANIFEST)?;
+            self.python(&m, &snapshot.files[&snapshot.entry]).await
+        } else {
+            Err(HOST_ONLY)
+        };
+        snapshot.review.mobile = status(&rule).into();
+        Ok(())
+    }
+
+    async fn rule(&mut self, p: &provider::Provider) -> Check<Value> {
+        let m = &p.manifest;
+        if p.dir.as_os_str().is_empty() {
+            return Err(HOST_ONLY);
+        }
         let path = p.dir.join(if p.direct() {
             "provider.json"
         } else {
             "mobile.json"
         });
-        if !path.try_exists().map_err(|_| failed())? {
-            if let Some(row) = legacy_extractor(p) {
-                rows.push(row);
+        if path.try_exists().map_err(|_| INVALID_MOBILE)? {
+            // Never infer a fallback when an explicit policy is present but invalid.
+            if !metadata(&path)?.is_file() {
+                return Err(INVALID_MOBILE);
             }
-            continue;
+            let mut bytes = Vec::new();
+            File::open(path)
+                .and_then(|f| f.take(65537).read_to_end(&mut bytes))
+                .map_err(|_| INVALID_MOBILE)?;
+            let mobile = portable(&bytes).map_err(|_| INVALID_MOBILE)?;
+            if mobile.name != p.name() {
+                return Err(INVALID_MOBILE);
+            }
+            return Ok(
+                json!({"name":mobile.name,"hosts":mobile.hosts,"path_prefixes":mobile.path_prefixes,"amp_runtime":mobile.amp_runtime}),
+            );
         }
-        // An invalid mobile sidecar must not hide the other installed sources.
-        // Never fall back to script inference when a sidecar is present.
-        if !metadata(&path).is_ok_and(|m| m.is_file()) {
-            continue;
+        if m.amp_runtime.as_deref() != Some("python") {
+            return Err(HOST_ONLY);
+        }
+        let entry = m.run.get(1).ok_or(HOST_ONLY)?;
+        let entry = entry.strip_prefix("./").unwrap_or(entry);
+        if !entry.ends_with(".py") || !safe(entry) {
+            return Err(HOST_ONLY);
+        }
+        let mut script = p.dir.clone();
+        for part in entry.split('/') {
+            script.push(part);
+            metadata(&script)?;
+        }
+        if !script.is_file() {
+            return Err(HOST_ONLY);
         }
         let mut bytes = Vec::new();
-        File::open(path)
-            .and_then(|f| f.take(65537).read_to_end(&mut bytes))
-            .map_err(|_| failed())?;
-        let Ok(m) = portable(&bytes) else {
-            continue;
-        };
-        if m.name != p.name() {
-            continue;
-        }
-        // Only link matching fields cross devices. Never copy launch commands or descriptions.
-        rows.push(json!({"name":m.name,"hosts":m.hosts,"path_prefixes":m.path_prefixes,"amp_runtime":m.amp_runtime}));
+        File::open(script)
+            .and_then(|f| f.take(SCRIPT_LIMIT + 1).read_to_end(&mut bytes))
+            .map_err(|_| HOST_ONLY)?;
+        self.python(m, &bytes).await
     }
-    let snapshot = json!({"sources":rows});
-    validate_mobile(&snapshot["sources"])?;
-    Ok(snapshot)
+
+    pub(super) async fn description(&mut self, p: &provider::Provider) -> &'static str {
+        status(&self.rule(p).await)
+    }
+
+    pub(super) async fn export(
+        &mut self,
+        registry: &provider::Registry,
+    ) -> Result<Value, ApiError> {
+        let mut rows = Vec::new();
+        for p in registry.all() {
+            if let Ok(rule) = self.rule(p).await {
+                rows.push(rule);
+            }
+        }
+        let snapshot = json!({"source_schema":1,"sources":rows});
+        validate_mobile(&snapshot["sources"])?;
+        Ok(snapshot)
+    }
 }
 
 pub(super) fn apply(ctx: &Ctx, p: Value) -> Result<Value, ApiError> {
+    if p.get("source_schema").is_some_and(|v| v != 1) {
+        return Err(error("Update Downloader to read this source catalog."));
+    }
     let count = validate_mobile(&p["sources"])?.len();
     let mut settings = ctx.settings().get();
     if settings["synced_sources"] != p["sources"] || settings["source_scope"] != p["scope"] {

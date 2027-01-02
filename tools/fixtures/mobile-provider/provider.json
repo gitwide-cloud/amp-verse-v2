@@ -1,0 +1,7 @@
+{
+  "name": "Synthetic pulse",
+  "hosts": ["raw.githubusercontent.com"],
+  "path_prefixes": ["/gitwide-cloud/amp-verse-v2/COMMIT/tools/fixtures/mobile-audio/"],
+  "run": ["python", "test.py"],
+  "amp_runtime": "python"
+}

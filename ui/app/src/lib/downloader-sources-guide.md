@@ -18,7 +18,7 @@ Install sources in Downloader on the desktop or server that hosts your library. 
 
 **Prompt for AI builders**
 
-> Deliver a desktop or server provider package with provider.json and README.md. For a Python provider include mobile.json alongside provider.json if the site is supported by the mobile extractor or serves direct HTTPS audio. Match the name exactly. Declare only exact HTTPS hosts and path prefixes. Document a permitted test track and playlist, include tests for a wrong host, and state any unsupported mobile features. Never ship credentials, cookies or executable code in mobile.json.
+> Deliver a desktop or server provider package with provider.json and README.md. Declare exact HTTPS hosts and path prefixes. Use a supported Python fetch operation for automatic mobile rules or supply mobile.json with the same name for a supported mobile route. Document a permitted test track and playlist, include tests for a wrong host, and state any unsupported mobile features. Never ship credentials, cookies or executable code in mobile.json.
 
 A direct provider uses the same portable manifest as provider.json and needs no companion. For a desktop program, put this companion at the root of the ZIP, replacing the example values.
 
@@ -34,7 +34,8 @@ A direct provider uses the same portable manifest as provider.json and needs no 
 - Use `extractor` for pages supported by the bundled yt-dlp engine with an audio-only format. Include the hosts and prefixes of playlist entries as well as the playlist itself. Test the exact links. A desktop script, custom login, private API or video-only stream does not automatically become portable.
 - Use `direct` for links pointing to actual audio files. An empty prefix list allows all paths on the listed hosts. Up to 32 lowercase hosts and 32 prefixes are allowed. Do not use wildcard hosts, commands, keys, cookies, file paths or custom arguments.
 - Only the name, runtime, hosts and prefixes sync. The mobile recipe selects a built-in implementation. Changing it requires installing the updated package on the host and syncing again. Removing a source on the host removes its synced copy at the next successful refresh.
-- For an older Python wrapper referencing yt-dlp, the host can derive extractor rules from exact hosts and the www, m and music subdomains of declared wildcards. Explicit mobile.json takes precedence. Other Python packages need a companion. Android does not import desktop ZIPs. The phone can use its synced rules while disconnected from the AMP server if the source itself is reachable.
+- The host reads the Python syntax without running the script during conversion. It recognizes a simple `if req["verb"] == "fetch"` branch that uses `urllib.request.urlretrieve(req["url"], req["out"])` or a yt-dlp `YoutubeDL` context calling `client.download([req["url"]])` for audio. The host uses the manifest's exact hosts and prefixes. For extractor rules only, it expands declared wildcards to www, m and music subdomains.
+- Check mobile compatibility in the import preview. Custom authentication, URL rewriting and postprocessing stay on the host. An explicit mobile.json takes precedence if you have an independent public route. Android receives versioned rules and downloads locally. Use Refresh sources after changing a package. Cached rules work offline from the server while the source is reachable.
 
 ## What a source is on disk
 

@@ -15,4 +15,4 @@ export type UploadSource = { name: string, size: number, offset: number, data: s
 export type UploadedSource = { upload: string, path?: string, };
 export type SourcePath = { path: string, conflict?: string, name?: string, };
 export type RemoveSource = { name: string, };
-export type SourceReview = { name: string, description: string, hosts: Array<string>, runtime: string, files: number, size: number, conflict: boolean, can_replace: boolean, };
+export type SourceReview = { name: string, description: string, hosts: Array<string>, runtime: string, mobile: string, files: number, size: number, conflict: boolean, can_replace: boolean, };
