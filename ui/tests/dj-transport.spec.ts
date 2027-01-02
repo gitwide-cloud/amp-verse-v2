@@ -48,6 +48,7 @@ test('a restarted DJ service replaces the frozen playing deck without auto-play'
   // The replacement is idle. It does not send dj.decks or dj.ai.plan announcements.
   await expect(page.locator('[data-deck="a"] .where')).toHaveText('EMPTY')
   delayedReply!()
+  await page.getByRole('navigation', { name: 'Swipe pages' }).getByRole('button', { name: 'Deck A' }).click()
   await expect(page.getByRole('button', { name: 'Play deck A' })).toBeDisabled()
   await expect(pause).toHaveCount(0)
   expect(commands).toEqual([])
