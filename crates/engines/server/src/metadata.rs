@@ -8,6 +8,8 @@ pub(super) struct Mirror {
     pub(super) scope: Option<String>,
     pulls: std::collections::HashMap<String, tokio::task::JoinHandle<()>>,
     job: Option<tokio::task::JoinHandle<()>>,
+    // A foreground refresh may replace or revoke a page during a long catalog pull.
+    page_epoch: Arc<std::sync::Mutex<u64>>,
     sources: Option<tokio::task::JoinHandle<Outcome>>,
 }
 
@@ -70,13 +72,34 @@ fn read(dir: &std::path::Path, scope: &str, key: &str) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
-fn page_is_current(request: &mut Value, cached: &Value) -> bool {
-    if request["mirror_version"].is_string() {
-        return cached["mirror_version"] == request["mirror_version"];
-    }
-    // Ordinary lists have no index version. Revalidate the authorized page even at equal counts.
+fn revalidate_page(request: &mut Value, cached: &Value) {
+    // mirror_version identifies the owner's edits, not the viewer's rating
+    // filter or the current mapping from uploaded tracks to server recordings.
     request["_catalog_digest"] = json!(dj_identity("metadata-1", &cached.to_string()));
-    false
+}
+
+fn offline_page(request: &Value, cached: Option<Value>, error: ApiError) -> Result<Value> {
+    if !transport::disconnected(&error) {
+        return Err(error);
+    }
+    cached
+        .filter(|v| v["mirror_version"] == request["mirror_version"])
+        .ok_or(error)
+}
+
+fn page_prefix(owner: &str, device: &str, id: &str) -> String {
+    let mut prefix = json!(["page", owner, device, id]).to_string();
+    prefix.pop();
+    prefix.push(',');
+    prefix
+}
+
+fn evict_pages(dir: &std::path::Path, scope: &str, prefix: &str) -> rusqlite::Result<()> {
+    db(dir)?.execute(
+        "DELETE FROM catalog WHERE scope=?1 AND instr(query,?2)=1",
+        params![scope, prefix],
+    )?;
+    Ok(())
 }
 
 pub(super) fn conditional(p: &Value, answer: Value) -> Value {
@@ -252,6 +275,12 @@ impl Fetch {
                     let p = json!({"device":device,"id":id,"from_profile":owner,"offset":offset,"limit":200});
                     let page = match self.get("device_playlists", p).await {
                         Err(e) if matches!(e.code, ErrorCode::Denied | ErrorCode::NotFound) => {
+                            // A grant may disappear between pages. Never publish a partial list.
+                            let prefix = page_prefix(owner, device, id);
+                            self.generation.upgrade().ok_or_else(denied)?;
+                            evict_pages(&self.ctx.data_dir(), &self.scope, &prefix)
+                                .map_err(|_| failed())?;
+                            self.rows.retain(|key, _| !key.starts_with(&prefix));
                             break;
                         }
                         other => other?,
@@ -760,21 +789,35 @@ impl Server {
         );
         let mut request = p.clone();
         let cached = read(&dir, scope, &key);
-        let page = if cached.as_ref().is_some_and(|v| {
-            if revalidate {
-                page_is_current(&mut request, v)
-            } else {
-                v["mirror_version"] == p["mirror_version"]
-            }
-        }) {
+        let page = if !revalidate
+            && cached
+                .as_ref()
+                .is_some_and(|v| v["mirror_version"] == p["mirror_version"])
+        {
             cached.ok_or_else(failed)?
         } else {
+            if revalidate && let Some(value) = &cached {
+                revalidate_page(&mut request, value);
+            }
             match self.send(ctx, "device_playlists", request).await {
                 Ok(data) if data["_unchanged"] == true => cached.ok_or_else(failed)?,
-                Err(e) if transport::disconnected(&e) && p["mirror_version"].is_null() => {
-                    cached.filter(|v| v["mirror_version"].is_null()).ok_or(e)?
+                Err(e) if matches!(e.code, ErrorCode::Denied | ErrorCode::NotFound) => {
+                    let prefix = page_prefix(
+                        owner,
+                        p["device"].as_str().ok_or_else(bad)?,
+                        p["id"].as_str().ok_or_else(bad)?,
+                    );
+                    let mut epoch = self
+                        .catalog_sync
+                        .mirror
+                        .page_epoch
+                        .lock()
+                        .map_err(|_| failed())?;
+                    *epoch = epoch.wrapping_add(1);
+                    evict_pages(&dir, scope, &prefix).map_err(|_| failed())?;
+                    return Err(e);
                 }
-                Err(e) => return Err(e),
+                Err(e) => offline_page(&p, cached, e)?,
                 Ok(data) => {
                     if data["device"] != p["device"]
                         || data["id"] != p["id"]
@@ -782,6 +825,13 @@ impl Server {
                     {
                         return Err(failed());
                     }
+                    let mut epoch = self
+                        .catalog_sync
+                        .mirror
+                        .page_epoch
+                        .lock()
+                        .map_err(|_| failed())?;
+                    *epoch = epoch.wrapping_add(1);
                     save_summary(&dir, scope, &key, &data).map_err(|_| failed())?;
                     data
                 }
@@ -818,6 +868,7 @@ impl Server {
         let ctx = ctx.clone();
         let auth = self.peer.clone().zip(self.key.clone());
         let fetch = scope.clone().zip(auth);
+        let page_epoch = self.catalog_sync.mirror.page_epoch.clone();
         if reset {
             let _ = db(&ctx.data_dir()).and_then(|db| db.execute("DELETE FROM catalog", []));
         }
@@ -853,6 +904,9 @@ impl Server {
                 stmt.query_map([&scope], |row| Ok((row.get(0)?, row.get(1)?)))?
                     .collect()
             };
+            let Ok(start_epoch) = page_epoch.lock().map(|v| *v) else {
+                return;
+            };
             let Ok(before) = summaries() else { return };
             let result = task.collect().await;
             if task.generation.upgrade().is_none() {
@@ -874,7 +928,12 @@ impl Server {
             }
             match result {
                 Ok(()) => {
-                    let _ = publish(&task.ctx.data_dir(), &task.scope, &task.rows);
+                    // Serialize the comparison and publication with foreground writes.
+                    if let Ok(epoch) = page_epoch.lock()
+                        && *epoch == start_epoch
+                    {
+                        let _ = publish(&task.ctx.data_dir(), &task.scope, &task.rows);
+                    }
                 }
                 Err(e) if e.code == ErrorCode::Denied => {
                     let _ = publish(&task.ctx.data_dir(), &task.scope, &Default::default());
@@ -1111,14 +1170,52 @@ mod tests {
         let old = json!({"total":2,"song_ids":["a","b"]});
         let new = json!({"total":2,"song_ids":["a","c"]});
         let mut request = json!({"mirror_version":null});
-        assert!(!page_is_current(&mut request, &old));
+        revalidate_page(&mut request, &old);
+        let reordered = json!({"total":2,"song_ids":["b","a"]});
+        assert_eq!(conditional(&request, reordered.clone()), reordered);
         assert_eq!(conditional(&request, old), json!({"_unchanged":true}));
         assert_eq!(conditional(&request, new.clone()), new);
         let mut versioned = json!({"mirror_version":"v1"});
-        let original = json!({"mirror_version":"v1"});
-        let changed = json!({"mirror_version":"v2"});
-        assert!(page_is_current(&mut versioned, &original));
-        assert!(!page_is_current(&mut versioned, &changed));
+        let original = json!({"mirror_version":"v1","total":2,"song_ids":["a", null]});
+        let changed = json!({"mirror_version":"v1","total":2,"song_ids":["a","b"]});
+        revalidate_page(&mut versioned, &original);
+        assert_eq!(
+            conditional(&versioned, original.clone()),
+            json!({"_unchanged":true})
+        );
+        assert_eq!(conditional(&versioned, changed.clone()), changed);
+        let disconnected =
+            || ApiError::new(ErrorCode::Failed, "The secure server connection failed.");
+        assert_eq!(
+            offline_page(&versioned, Some(original.clone()), disconnected()).unwrap(),
+            original
+        );
+        assert!(offline_page(&versioned, Some(original.clone()), denied()).is_err());
+        versioned["mirror_version"] = json!("v2");
+        assert!(offline_page(&versioned, Some(original), disconnected()).is_err());
+    }
+
+    #[test]
+    fn revoked_list_evicts_all_pages_only_for_its_profile_and_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = |owner, id, start| json!(["page", owner, "pc", id, start]).to_string();
+        let first = key("dad", "a_%", 0);
+        let second = key("dad", "a_%", 200);
+        let other = key("dad", "a_%2", 0);
+        let sibling = key("mom", "a_%", 0);
+        let row = json!({"song_ids":["a","b"]});
+        for item in [&first, &second, &other, &sibling] {
+            save_summary(dir.path(), "one", item, &row).unwrap();
+        }
+        save_summary(dir.path(), "two", &first, &row).unwrap();
+        evict_pages(dir.path(), "one", &page_prefix("dad", "pc", "a_%")).unwrap();
+        for item in [&first, &second] {
+            assert!(read(dir.path(), "one", item).is_none());
+        }
+        for item in [&other, &sibling] {
+            assert_eq!(read(dir.path(), "one", item), Some(row.clone()));
+        }
+        assert_eq!(read(dir.path(), "two", &first), Some(row));
     }
     #[test]
     fn snapshot_is_scoped_ordered_and_purges_hidden_rows() {
